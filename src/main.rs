@@ -7,6 +7,7 @@ mod feature_config;
 mod listeners;
 mod management;
 mod persistence;
+mod progressive;
 mod runtime;
 mod startup;
 
@@ -20,6 +21,9 @@ const VERSION: &str = concat!(
 fn main() -> anyhow::Result<()> {
     let args = startup::Args::parse();
     let rhaf = config::RhafConfig::load(args.rhaf_config.as_deref())?;
+    if let Some(command) = args.command.as_ref() {
+        return progressive::print_bindings(command, rhaf.search.max_results);
+    }
     let pipeline = args.pipeline()?;
     let _tracing = praxis_core::logging::init_tracing(&pipeline)?;
     tracing::debug!(

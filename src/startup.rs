@@ -243,6 +243,8 @@ const DIAGNOSTIC_SECTIONS: [&str; 13] = [
 #[derive(Debug, Parser)]
 #[command(version = crate::VERSION, about = "RHAF Portal Core embedded Wanaku runtime")]
 pub struct Args {
+    #[command(subcommand)]
+    pub command: Option<crate::progressive::Command>,
     /// Internal MCP listener address.
     #[arg(long, default_value = "127.0.0.1:8081")]
     pub mcp_listen: SocketAddr,
@@ -904,6 +906,7 @@ mod resource_tests {
         let mcp = TcpListener::bind("127.0.0.1:0")?;
         let management = TcpListener::bind("127.0.0.1:0")?;
         let args = Args {
+            command: None,
             mcp_listen: mcp.local_addr()?,
             management_listen: management.local_addr()?,
             data_dir: "unused".into(),

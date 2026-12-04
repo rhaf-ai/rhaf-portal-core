@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = [".", "xtask", "crates/rhaf-api"]
-default-members = [".", "crates/rhaf-api"]
+members = [".", "xtask", "crates/rhaf-api", "crates/rhaf-progressive"]
+default-members = [".", "crates/rhaf-api", "crates/rhaf-progressive"]
 
 [workspace.package]
 version = "0.1.0-dev"
@@ -32,6 +32,7 @@ form_urlencoded = "1"
 http = "1"
 percent-encoding = "2"
 rhaf-api = { path = "crates/rhaf-api" }
+rhaf-progressive = { path = "crates/rhaf-progressive" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rmcp = { version = "3.10.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 serde = { version = "1", features = ["derive"] }
@@ -55,6 +56,7 @@ wanaku-feature-audit = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01
 wanaku-feature-evaluator = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
 
 [dev-dependencies]
+wanaku-feature-tool-handler = { git = "https://github.com/wanaku-ai/wanaku", rev = "c01201ae325d0a6d3fa67032c3f17bd87cc542f2" }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs"] }
 toml = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }

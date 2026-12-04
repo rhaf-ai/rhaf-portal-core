@@ -1,7 +1,11 @@
 //! Workspace validation and container tasks invoked through Cargo aliases.
 
+#[cfg(feature = "precompile")]
+mod precompile;
 mod workspace_lints;
 
+#[cfg(feature = "precompile")]
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
@@ -20,6 +24,12 @@ struct Cli {
 enum Task {
     /// Require every workspace crate to inherit the shared lint settings.
     CheckWorkspaceLints,
+    /// Precompile and verify a progressive component for the native host.
+    #[cfg(feature = "precompile")]
+    PrecompileProgressive {
+        /// Path to the portable WASM component.
+        input: PathBuf,
+    },
     /// Build an image with the native architecture appended to its tag.
     BuildImage {
         /// Base image reference, including a tag.
@@ -40,6 +50,8 @@ enum Task {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Task::CheckWorkspaceLints => workspace_lints::check(),
+        #[cfg(feature = "precompile")]
+        Task::PrecompileProgressive { input } => precompile::progressive(&input),
         Task::BuildImage { tag, push } => build_image(&tag, push),
         Task::BuildImageManifest { tag } => build_manifest(&tag),
     }

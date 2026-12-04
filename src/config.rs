@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -20,13 +20,13 @@ pub struct CatalogConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchConfig {
-    pub max_results: NonZeroUsize,
+    pub max_results: NonZeroU64,
 }
 
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
-            max_results: NonZeroUsize::new(20).unwrap_or(NonZeroUsize::MIN),
+            max_results: rhaf_progressive::DEFAULT_SEARCH_MAXIMUM,
         }
     }
 }
@@ -59,16 +59,14 @@ mod tests {
 
     #[test]
     fn loads_default_and_positive_search_limit() -> Result<()> {
-        assert_eq!(RhafConfig::load(None)?.search.max_results.get(), 20);
+        assert_eq!(RhafConfig::load(None)?.search.max_results.get(), 50);
         let file = tempfile::NamedTempFile::new()?;
         std::fs::write(file.path(), "search: {max_results: 7}")?;
-        assert_eq!(
-            RhafConfig::load(Some(file.path()))?
-                .search
-                .max_results
-                .get(),
-            7
-        );
+        let maximum = RhafConfig::load(Some(file.path()))?.search.max_results;
+        assert_eq!(maximum.get(), 7);
+        let schema = rhaf_progressive::search_schema(maximum);
+        assert_eq!(schema["properties"]["limit"]["maximum"], 7);
+        assert_eq!(schema["properties"]["limit"]["default"], 7);
         Ok(())
     }
 
