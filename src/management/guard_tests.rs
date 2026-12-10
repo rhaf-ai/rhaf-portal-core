@@ -10,7 +10,7 @@ use wanaku_types::registry::{
 
 use super::tests::{service, service_with_features};
 use super::{RawReservations, handler_snapshot_conflicts};
-use crate::progressive::{GENERATED_OWNER, GENERATED_TEMPLATE};
+use rhaf_portal_core::progressive::{GENERATED_OWNER, GENERATED_TEMPLATE};
 
 #[tokio::test]
 async fn active_handlers_protect_owned_and_granted_namespaces() -> anyhow::Result<()> {
@@ -158,17 +158,19 @@ async fn progressive_tool_stays_readable_and_unmanaged_tool_can_change() -> anyh
 
 #[tokio::test]
 async fn raw_handler_snapshot_rejects_managed_targets_on_both_paths() -> anyhow::Result<()> {
-    let service = service();
+    let registry = RuntimeRegistry::new();
+    let handlers = ToolHandlerFeature::new(registry.clone());
+    let service = service_with_features(registry, vec![Box::new(handlers)]);
     service
         .forwards
         .lifecycle
         .reserve("managed", "owned")
         .await?;
-    let body = r#"[{"tool":{"name":"example","description":"","uri":"test://example","type":"wasm","inputSchema":{"type":"object"},"namespace":"owned-progressive"},"path":"example.wasm"}]"#;
+    let body = serde_json::to_string(&[generated_binding()?])?;
     let headers = HeaderMap::new();
     for path in ["/api/v1/tool-handlers", "/api/v1/tool-handlers/"] {
         let response = service
-            .dispatch(&HttpContext::new("PUT", path, None, Some(body), &headers))
+            .dispatch(&HttpContext::new("PUT", path, None, Some(&body), &headers))
             .await;
         assert_eq!(response.status(), StatusCode::CONFLICT, "{path}");
     }
@@ -176,71 +178,50 @@ async fn raw_handler_snapshot_rejects_managed_targets_on_both_paths() -> anyhow:
 }
 
 #[tokio::test]
-async fn raw_handler_snapshot_preserves_managed_progressive_tool() -> anyhow::Result<()> {
-    let service = service();
-    let lifecycle = &service.forwards.lifecycle;
-    lifecycle.reserve("managed", "owned").await?;
-    let registry = lifecycle.registry();
-    register_tool(registry, "owned-progressive", "wasm")?;
-    let headers = HeaderMap::new();
-    for (method, path, body) in [
-        ("PUT", "/api/v1/tool-handlers", Some("[]")),
-        ("PUT", "/api/v1/tool-handlers/", Some("[]")),
-        (
-            "DELETE",
-            "/api/v1/tool-handlers/owned-progressive/example",
-            None,
-        ),
-    ] {
-        let response = service
-            .dispatch(&HttpContext::new(method, path, None, body, &headers))
-            .await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{method} {path}");
-    }
-    assert!(registry.get_tool("owned-progressive", "example").is_some());
-    Ok(())
-}
-
-#[tokio::test]
-async fn generated_snapshot_stamps_and_preserves_the_registration_owner() -> anyhow::Result<()> {
+async fn generated_snapshot_must_retain_managed_bindings_unchanged() -> anyhow::Result<()> {
     let service = service();
     let lifecycle = &service.forwards.lifecycle;
     let registration = lifecycle.reserve("managed", "owned").await?;
     let registry = lifecycle.registry();
+    registration.mark_active(registry)?;
     let guard = lifecycle.commit_guard().await;
     let reservations = RawReservations {
         registry,
         pending: &guard,
     };
-    let mut unmanaged = generated_binding()?;
-    unmanaged.tool.namespace = Some("default".into());
-    assert!(handler_snapshot_conflicts(&reservations, &mut [unmanaged]));
-    let mut bindings = [generated_binding()?];
-    assert!(handler_snapshot_conflicts(&reservations, &mut bindings));
+    let mut binding = generated_binding()?;
+    binding
+        .tool
+        .labels
+        .insert(GENERATED_OWNER.into(), registration.id().into());
+    let current = [binding.clone()];
+    assert!(handler_snapshot_conflicts(&reservations, &current, &[]));
+    assert!(!handler_snapshot_conflicts(
+        &reservations,
+        &current,
+        &current
+    ));
 
-    registration.mark_active(registry)?;
-    assert!(!handler_snapshot_conflicts(&reservations, &mut bindings));
-    let tool = &bindings[0].tool;
-    assert_eq!(tool.labels[GENERATED_OWNER], registration.id());
-    assert!(tool.forward_id.is_none());
-    registry.register_tool(tool.clone());
-
-    assert!(handler_snapshot_conflicts(&reservations, &mut []));
-    assert!(!handler_snapshot_conflicts(&reservations, &mut bindings));
-
-    bindings[0].allowed_namespaces[0] = "default".into();
-    assert!(handler_snapshot_conflicts(&reservations, &mut bindings));
+    binding.allowed_namespaces[0] = "default".into();
+    assert!(handler_snapshot_conflicts(
+        &reservations,
+        &current,
+        &[binding]
+    ));
     Ok(())
 }
 
 #[tokio::test]
-async fn only_current_generated_owner_can_use_explicit_handler_removal() -> anyhow::Result<()> {
+async fn raw_delete_cannot_remove_current_generated_binding() -> anyhow::Result<()> {
     let service = service();
     let lifecycle = &service.forwards.lifecycle;
     let registration = lifecycle.reserve("managed", "owned").await?;
     registration.mark_active(lifecycle.registry())?;
-    let registry = lifecycle.registry();
     let mut tool = generated_binding()?.tool;
+    tool.labels
+        .insert(GENERATED_OWNER.into(), registration.id().into());
+    lifecycle.registry().register_tool(tool);
+
     let headers = HeaderMap::new();
     let delete = HttpContext::new(
         "DELETE",
@@ -249,22 +230,9 @@ async fn only_current_generated_owner_can_use_explicit_handler_removal() -> anyh
         None,
         &headers,
     );
-
-    tool.labels.insert(GENERATED_OWNER.into(), "stale".into());
-    registry.register_tool(tool.clone());
     assert_eq!(
         service.dispatch(&delete).await.status(),
         StatusCode::CONFLICT
-    );
-
-    tool.labels
-        .insert(GENERATED_OWNER.into(), registration.id().into());
-    registry.register_tool(tool);
-    // The test service has no Wanaku handler feature. A 404 shows that the
-    // guard passed the removal through to Wanaku.
-    assert_eq!(
-        service.dispatch(&delete).await.status(),
-        StatusCode::NOT_FOUND
     );
     Ok(())
 }
@@ -386,4 +354,25 @@ fn register_tool(registry: &impl ToolRegistry, namespace: &str, kind: &str) -> a
     }))?;
     registry.register_tool(tool);
     Ok(())
+}
+
+#[tokio::test]
+async fn managed_reconciliation_is_private_to_the_runtime() {
+    let registry = RuntimeRegistry::new();
+    let feature = ToolHandlerFeature::new(registry.clone());
+    let service = service_with_features(registry, vec![Box::new(feature)]);
+    let headers = HeaderMap::new();
+    for path in ["/api/v1/tool-handlers", "/api/v1/tool-handlers/"] {
+        let context = HttpContext::new(
+            wanaku_feature_tool_handler::state::RECONCILE_METHOD,
+            path,
+            None,
+            Some("[]"),
+            &headers,
+        );
+        assert_eq!(
+            service.dispatch(&context).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }

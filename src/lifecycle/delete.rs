@@ -68,6 +68,9 @@ impl Lifecycle {
                 .deletions
                 .get_mut(name)
                 .ok_or(LifecycleError::Conflict)?;
+            if let Some(host) = &self.progressive {
+                Box::pin(host.detach(&registration)).await?;
+            }
             deletion.removed_namespace = registration.clean_up(registry, broker)?;
             deletion.removed_namespace.is_some()
         } else {

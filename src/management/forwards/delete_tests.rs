@@ -426,7 +426,7 @@ async fn creation_retries_after_intent_save_fails() -> Result<()> {
 }
 
 #[tokio::test]
-async fn optional_progressive_save_failure_preserves_conventional_registration() -> Result<()> {
+async fn startup_retries_progressive_namespace_persistence() -> Result<()> {
     let storage = Arc::new(Storage::new());
     let registry = RuntimeRegistry::with_persistence(storage.clone());
     setup(&registry).await?;
@@ -441,8 +441,8 @@ async fn optional_progressive_save_failure_preserves_conventional_registration()
     let lifecycle = &service.forwards.lifecycle;
     lifecycle.recover(&service.forwards.broker, None).await?;
     storage.fail_progressive.store(true, Ordering::Relaxed);
-    lifecycle.repair_presentation().await;
-    assert!(registry.get_namespace("owned-progressive").is_none());
+    lifecycle.repair_presentation().await?;
+    assert!(registry.get_namespace("owned-progressive").is_some());
     registry.flush_persistence(WAIT)?;
     assert!(!storage.fail_progressive.load(Ordering::Relaxed));
     let forward = registry

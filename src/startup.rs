@@ -8,7 +8,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use praxis_core::config::Config;
-use rhaf_portal_core::lifecycle::Lifecycle;
+use rhaf_portal_core::lifecycle::{Lifecycle, Reservations};
+use tokio::sync::Mutex;
 use wanaku_feature_audit::persistence::FileAuditPersistence;
 use wanaku_feature_tool_handler::config::HandlerDefinition;
 use wanaku_infra::credentials::CredentialBroker;
@@ -26,39 +27,120 @@ use wanaku_types::registry::{
 const ASSEMBLY_ERROR: &str =
     "Wanaku application assembly failed; check bootstrap feature and pipeline configuration";
 
-type AssembledApp = (App, Vec<ForwardEntry>, Option<Vec<HandlerDefinition>>);
+pub struct PreparedApp {
+    pub management: Arc<wanaku_server::management::WanakuManagementService>,
+    pub broker: Arc<CredentialBroker>,
+    pub audit_sink: Arc<dyn wanaku_infra::credentials::CredentialAuditSink>,
+    pub pipelines: praxis_protocol::ListenerPipelines,
+}
+
+pub fn prepare(
+    args: &Args,
+    pipeline: &Config,
+    maximum: std::num::NonZeroU64,
+) -> Result<(
+    PreparedApp,
+    Lifecycle,
+    Arc<crate::persistence::BootstrapPersistence>,
+)> {
+    let bootstrap = load_bootstrap(args.wanaku_config.as_deref())?;
+    let governance = governance(bootstrap.as_ref())?;
+    let (resources, persistence, snapshot) = resources(&args.data_dir)?;
+    validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
+    let component = rhaf_portal_core::progressive::install(&args.data_dir)?;
+    if let Some(path) = &resources.persistence.tool_handlers {
+        rhaf_portal_core::progressive::reset_managed_snapshot(path)?;
+    }
+    let settings = AppSettings {
+        pipeline,
+        wanaku_config: bootstrap.as_ref(),
+        governance,
+        plugins_dir: None,
+    };
+    let assembled = assemble_app(settings, resources, &snapshot)?;
+    let (app, lifecycle) =
+        activate_progressive(assembled, &persistence, &snapshot, component, maximum)?;
+    Ok((app, lifecycle, persistence))
+}
+
+fn activate_progressive(
+    (app, lifecycle, forwards, seed): AssembledApp,
+    persistence: &crate::persistence::BootstrapPersistence,
+    snapshot: &RegistrySnapshot,
+    component: PathBuf,
+    maximum: std::num::NonZeroU64,
+) -> Result<(PreparedApp, Lifecycle)> {
+    activate_app(&app, persistence, seed)?;
+    let management = Arc::new(app.management);
+    let lifecycle =
+        lifecycle.with_progressive(rhaf_portal_core::progressive::ProgressiveHost::new(
+            Arc::clone(&management),
+            component,
+            maximum,
+        ));
+    recover(&lifecycle, &app.broker, &app.audit_sink, snapshot, forwards)?;
+    Ok((
+        PreparedApp {
+            management,
+            broker: app.broker,
+            audit_sink: app.audit_sink,
+            pipelines: app.pipelines,
+        },
+        lifecycle,
+    ))
+}
+
+type AssembledApp = (
+    App,
+    Lifecycle,
+    Vec<ForwardEntry>,
+    Option<Vec<HandlerDefinition>>,
+);
 
 pub fn assemble_app(
     settings: AppSettings<'_>,
     mut resources: AppResources,
     retained: &RegistrySnapshot,
 ) -> Result<AssembledApp> {
+    let forwards = startup_forwards(settings.wanaku_config, retained)?;
+    let handlers = resources.persistence.tool_handlers.as_deref();
+    let (config, seed) = prepare_bootstrap(settings.wanaku_config, handlers, &forwards, retained)?;
+    if !retained.forwards.is_empty() {
+        stage_retained_forwards(&mut resources.persistence);
+    }
+    let reservations = Arc::new(Mutex::new(Reservations::default()));
+    let mut registered = Ok(());
+    let app = App::build_with_filters(
+        &AppSettings {
+            wanaku_config: config.as_ref(),
+            ..settings
+        },
+        resources,
+        |registry| registered = crate::publication::register(registry, &reservations),
+    );
+    registered.map_err(|_| anyhow::anyhow!("cannot register RHAF tool list filter"))?;
+    let app = app.map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
+    restore_startup_forwards(&app, &forwards, retained)?;
+    let lifecycle = Lifecycle::with_reservations(app.registry.clone(), reservations);
+    Ok((app, lifecycle, forwards, seed))
+}
+
+fn startup_forwards(
+    config: Option<&serde_yaml::Value>,
+    retained: &RegistrySnapshot,
+) -> Result<Vec<ForwardEntry>> {
     let mut forwards = retained.forwards.clone();
     for forward in &mut forwards {
         forward.is_static = false;
     }
-    if let Some(config) = settings.wanaku_config {
+    if let Some(config) = config {
         for mut forward in bootstrap_entries::<ForwardEntry>(config, "forwards")? {
             forwards.retain(|saved| saved.name != forward.name);
             forward.is_static = true;
             forwards.push(forward);
         }
     }
-    let handlers = resources.persistence.tool_handlers.as_deref();
-    let (config, seed) = prepare_bootstrap(settings.wanaku_config, handlers, &forwards, retained)?;
-    if !retained.forwards.is_empty() {
-        stage_retained_forwards(&mut resources.persistence);
-    }
-    let app = App::build(
-        &AppSettings {
-            wanaku_config: config.as_ref(),
-            ..settings
-        },
-        resources,
-    )
-    .map_err(|_| anyhow::anyhow!(ASSEMBLY_ERROR))?;
-    restore_startup_forwards(&app, &forwards, retained)?;
-    Ok((app, forwards, seed))
+    Ok(forwards)
 }
 
 pub fn activate_app(
@@ -282,8 +364,9 @@ fn restore_startup_forwards(
 }
 
 pub fn recover(
-    app: &App,
     lifecycle: &Lifecycle,
+    broker: &Arc<CredentialBroker>,
+    audit: &Arc<dyn wanaku_infra::credentials::CredentialAuditSink>,
     retained: &RegistrySnapshot,
     forwards: Vec<ForwardEntry>,
 ) -> Result<()> {
@@ -292,19 +375,25 @@ pub fn recover(
         .build()
         .context("cannot create forward discovery runtime")?;
     runtime.block_on(async {
-        Box::pin(lifecycle.recover(&app.broker, Some(&app.audit_sink))).await?;
-        Box::pin(discover_startup_forwards(app, retained, forwards)).await;
+        Box::pin(lifecycle.recover(broker, Some(audit))).await?;
+        Box::pin(discover_startup_forwards(
+            lifecycle, broker, audit, retained, forwards,
+        ))
+        .await;
         Ok::<_, rhaf_portal_core::lifecycle::WriteError>(())
     })?;
-    app.registry
+    lifecycle
+        .registry()
         .flush_persistence(std::time::Duration::from_secs(10))
         .context("cannot flush startup discovery")?;
-    runtime.block_on(lifecycle.repair_presentation());
+    runtime.block_on(lifecycle.repair_presentation())?;
     Ok(())
 }
 
 async fn discover_startup_forwards(
-    app: &App,
+    lifecycle: &Lifecycle,
+    broker: &Arc<CredentialBroker>,
+    audit: &Arc<dyn wanaku_infra::credentials::CredentialAuditSink>,
     retained: &RegistrySnapshot,
     forwards: Vec<ForwardEntry>,
 ) {
@@ -312,16 +401,16 @@ async fn discover_startup_forwards(
     use rhaf_portal_core::reconnect::{discover_configured_forward, should_discover_at_startup};
 
     for forward in forwards {
-        if validate_refresh(&app.registry, &forward).is_err()
-            || !should_discover_at_startup(&app.registry, retained, &forward)
+        if validate_refresh(lifecycle.registry(), &forward).is_err()
+            || !should_discover_at_startup(lifecycle.registry(), retained, &forward)
         {
             continue;
         }
         tracing::info!(forward = %forward.name, "discovering from forward");
         Box::pin(discover_configured_forward(
-            &app.registry,
-            &app.broker,
-            &app.audit_sink,
+            lifecycle.registry(),
+            broker,
+            audit,
             &forward.name,
         ))
         .await;
@@ -379,7 +468,7 @@ const DIAGNOSTIC_SECTIONS: [&str; 14] = [
 #[command(version = crate::VERSION, about = "RHAF Portal Core embedded Wanaku runtime")]
 pub struct Args {
     #[command(subcommand)]
-    pub command: Option<crate::progressive::Command>,
+    pub command: Option<crate::progressive_cli::Command>,
     /// Internal MCP listener address.
     #[arg(long, default_value = "127.0.0.1:8081")]
     pub mcp_listen: SocketAddr,
@@ -892,7 +981,7 @@ mod handler_restart_tests {
     fn boot(path: &Path, config: &serde_yaml::Value, obstruct_registry: bool) -> Result<App> {
         let (resources, persistence, snapshot) = resources(path)?;
         let pipeline = Config::from_yaml(include_str!("pipeline.yaml"))?;
-        let (app, _, seed) = assemble_app(
+        let (app, _, _, seed) = assemble_app(
             AppSettings {
                 pipeline: &pipeline,
                 wanaku_config: Some(config),

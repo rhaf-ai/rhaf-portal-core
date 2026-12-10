@@ -19,7 +19,7 @@ Debian/Ubuntu and Fedora/RHEL unless the table specifies another platform.
 | CA certificates | System trust store | Run with HTTPS upstreams | Install `ca-certificates` on Linux or use the macOS system trust store. |
 | Docker Engine | With BuildKit support for cache mounts | Container build and run | Install [Docker Engine and the Buildx plugin](https://docs.docker.com/engine/install/). Start the Docker daemon. |
 | Podman | With support for cache mounts and the manifest subcommands | Container build and run as an alternative to Docker, manifest publication | Follow the [Podman installation instructions](https://podman.io/docs/installation). |
-| `wasm32-wasip2` Rust target | For Rust 1.96.0 | WASM build | Run `rustup target add wasm32-wasip2`. |
+| `wasm32-wasip2` Rust target | For Rust 1.96.0 | Native Core and standalone WASM builds | Run `rustup target add wasm32-wasip2`. |
 | JDK (`java`) | 21 or later (CI uses Temurin 21) | Integration tests with the external fixture | Install a [Temurin JDK](https://adoptium.net/installation/) or an equivalent JDK. Add its `bin` directory to `PATH`. |
 | Maven | 3.9 or later | Integration tests with the external fixture | Follow the [Apache Maven installation instructions](https://maven.apache.org/install.html). |
 | `keytool` | From the fixture JDK | HTTPS integration test with the external fixture | Install the JDK above. Use the `keytool` from its `bin` directory. |

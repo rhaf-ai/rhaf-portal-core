@@ -57,10 +57,32 @@ impl Lifecycle {
         let (registration, discovery) = Box::pin(self.begin_write(request, mode)).await?;
         let result = Box::pin(prepare(broker, audit_sink, &discovery)).await;
 
+        Box::pin(self.finish_write(registration, discovery, result, mode)).await
+    }
+
+    async fn finish_write(
+        &self,
+        registration: Registration,
+        discovery: ForwardDiscoveryRequest,
+        result: Box<Result<DiscoveredForward, String>>,
+        mode: WriteMode,
+    ) -> Result<(WriteOutcome, Forward), WriteError> {
         // Keep publication and the response view together while waiting for the registry flush.
-        let _commit = self.commit_guard().await;
+        let mut commit = self.commit_guard().await;
         let registry = self.registry();
-        let outcome = publish(registry, &registration, discovery, *result, mode)?;
+        if commit.deletions.contains_key(&registration.forward) {
+            return Err(LifecycleError::Conflict.into());
+        }
+        let outcome = Box::pin(self.publish(&registration, discovery, *result, mode)).await;
+        if outcome.is_err()
+            && mode == WriteMode::Create
+            && registry.get_forward(&registration.forward).is_none()
+        {
+            commit
+                .unconfirmed_creates
+                .insert(registration.id().to_owned());
+        }
+        let outcome = outcome?;
         wait_for_persistence(registry.clone()).await?;
         Ok((outcome, registration.view(registry)?))
     }
@@ -141,25 +163,36 @@ async fn prepare(
     )
 }
 
-pub(super) fn publish(
-    registry: &RuntimeRegistry,
-    registration: &Registration,
-    request: ForwardDiscoveryRequest,
-    result: Result<DiscoveredForward, String>,
-    mode: WriteMode,
-) -> Result<WriteOutcome, WriteError> {
-    validate_discovery(registry, request.target())?;
-    match (mode, publish_discovery(registry, request, result)) {
-        (WriteMode::Replace, Ok(_)) => Ok(WriteOutcome::Replaced),
-        (WriteMode::Create, Ok(_)) => {
-            registration.mark_active(registry)?;
-            Ok(WriteOutcome::Created)
+impl Lifecycle {
+    pub(super) async fn publish(
+        &self,
+        registration: &Registration,
+        request: ForwardDiscoveryRequest,
+        result: Result<DiscoveredForward, String>,
+        mode: WriteMode,
+    ) -> Result<WriteOutcome, WriteError> {
+        let registry = self.registry();
+        validate_discovery(registry, request.target())?;
+        if mode == WriteMode::Create {
+            self.attach_progressive(registration, REGISTERING).await?;
+        } else if result.is_ok() {
+            self.attach_progressive(registration, super::ACTIVE).await?;
         }
-        (WriteMode::Create, Err(ForwardPublicationError::Stale(_))) => {
-            registration.mark_failed(registry)?;
-            Ok(WriteOutcome::CleanupPending)
+        match (mode, publish_discovery(registry, request, result)) {
+            (WriteMode::Replace, Ok(_)) => Ok(WriteOutcome::Replaced),
+            (WriteMode::Create, Ok(_)) => {
+                registration.mark_active(registry)?;
+                Ok(WriteOutcome::Created)
+            }
+            (WriteMode::Create, Err(ForwardPublicationError::Stale(_))) => {
+                registration.mark_failed(registry)?;
+                if let Some(host) = &self.progressive {
+                    Box::pin(host.detach(registration)).await?;
+                }
+                Ok(WriteOutcome::CleanupPending)
+            }
+            (_, Err(error)) => Err(error.into()),
         }
-        (_, Err(error)) => Err(error.into()),
     }
 }
 

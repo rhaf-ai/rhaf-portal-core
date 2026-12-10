@@ -15,13 +15,21 @@ pub struct Reply {
     pub body: Value,
 }
 
+fn request_timeout(method: &Method, path: &str) -> Duration {
+    // Managed writes include discovery, cold WASM compilation, and persistence.
+    let creates_forward = method == Method::POST && path == "/api/rhaf/v1/forwards";
+    let replaces_forward = method == Method::PUT && path.starts_with("/api/rhaf/v1/forwards/");
+    if creates_forward || replaces_forward {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(15)
+    }
+}
+
 impl Http {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            client: Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(15))
-                .build()?,
+            client: Client::builder().no_proxy().build()?,
         })
     }
 
@@ -41,9 +49,12 @@ impl Http {
         body: Option<&'a Value>,
     ) -> impl std::future::Future<Output = Result<Reply>> + 'a {
         Box::pin(async move {
+            let destination = reqwest::Url::parse(url)?;
+            let timeout = request_timeout(&method, destination.path());
             let mut request = self
                 .client
-                .request(method, url)
+                .request(method, destination)
+                .timeout(timeout)
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", "2025-03-26");
             if let Some(body) = body {

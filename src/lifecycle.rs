@@ -7,6 +7,7 @@ pub use write::{WriteError, WriteMode, WriteOutcome, wait_for_persistence};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::progressive::ProgressiveHost;
 use rhaf_api::models::{CredentialBindings, Forward, LifecycleState};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
@@ -32,6 +33,7 @@ const FAILED: &str = "failedRegistrationCleanup";
 pub struct Lifecycle {
     registry: RuntimeRegistry,
     commit_lock: Arc<Mutex<Reservations>>,
+    progressive: Option<Arc<ProgressiveHost>>,
 }
 
 #[derive(Default)]
@@ -47,6 +49,10 @@ impl Reservations {
 
     pub fn protects_namespace(&self, registry: &RuntimeRegistry, name: &str) -> bool {
         self.namespace_deletion_pending(name) || protects_namespace(registry, name)
+    }
+
+    pub(crate) fn deletion_pending(&self, name: &str) -> bool {
+        self.deletions.contains_key(name)
     }
 
     fn namespace_deletion_pending(&self, name: &str) -> bool {
@@ -97,16 +103,31 @@ pub enum LifecycleError {
     ReservedLabel,
     #[error("forward or namespace ownership conflict")]
     Conflict,
+    #[error("cannot update progressive tool handlers")]
+    Attachment,
     #[error("cannot write lifecycle metadata: {0}")]
     Registry(String),
 }
 
 impl Lifecycle {
     pub fn new(registry: RuntimeRegistry) -> Self {
+        Self::with_reservations(registry, Arc::new(Mutex::new(Reservations::default())))
+    }
+
+    pub const fn with_reservations(
+        registry: RuntimeRegistry,
+        commit_lock: Arc<Mutex<Reservations>>,
+    ) -> Self {
         Self {
             registry,
-            commit_lock: Arc::new(Mutex::new(Reservations::default())),
+            commit_lock,
+            progressive: None,
         }
+    }
+
+    pub fn with_progressive(mut self, host: ProgressiveHost) -> Self {
+        self.progressive = Some(Arc::new(host));
+        self
     }
 
     /// Serialize registry checks and writes without holding the lock during discovery.
@@ -127,6 +148,37 @@ impl Lifecycle {
     pub async fn reserve(&self, forward: &str, base: &str) -> Result<Registration, LifecycleError> {
         let guard = self.commit_guard().await;
         self.reserve_with_intent(forward, base, None, &guard)
+    }
+
+    pub(crate) async fn repair_refresh(&self, target: &ForwardEntry) -> Result<(), LifecycleError> {
+        if let Some(registration) = Registration::from_labels(&target.name, &target.labels) {
+            self.attach_progressive(&registration, ACTIVE).await?;
+        }
+        Ok(())
+    }
+
+    async fn attach_progressive(
+        &self,
+        registration: &Registration,
+        state: &str,
+    ) -> Result<(), LifecycleError> {
+        if let Some(host) = &self.progressive {
+            let registry = self.registry();
+            let name = registration.progressive_namespace();
+            let previous = registry.get_namespace(&name);
+            registration.repair_peer(registry, state)?;
+            if let Err(error) = Box::pin(host.attach(registry, registration)).await {
+                if previous
+                    .as_ref()
+                    .and_then(|entry| label(&entry.labels, STATE))
+                    != Some(state)
+                {
+                    restore_peer(registry, &name, previous)?;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn reserve_with_intent(
@@ -585,6 +637,18 @@ fn validate_publication(
         _ => false,
     };
     allowed.then_some(()).ok_or(LifecycleError::Conflict)
+}
+
+fn restore_peer(
+    registry: &RuntimeRegistry,
+    name: &str,
+    previous: Option<NamespaceEntry>,
+) -> Result<(), LifecycleError> {
+    match previous {
+        Some(entry) => registry.try_register_namespace(entry),
+        None => registry.try_remove_namespace(name).map(|_| ()),
+    }
+    .map_err(LifecycleError::Registry)
 }
 
 fn label<'a>(labels: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {

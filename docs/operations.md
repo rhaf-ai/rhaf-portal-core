@@ -80,9 +80,13 @@ Before Core accepts lifecycle requests, it checks the registry for unfinished wo
 If Core encounters an ownership conflict during cleanup, it keeps the
 reservation for a later retry.
 
-Core then checks active registrations for missing progressive namespace
-reservations. If another entry occupies a progressive namespace, Core keeps
-that entry. The conventional endpoint remains available in this case.
+Core checks active registrations for missing progressive namespace
+reservations. It restores reservations and bindings before opening the
+listeners. Core retries a failed repair once. If the retry fails, startup
+stops.
+
+If another entry occupies a progressive namespace, Core keeps that entry.
+The conventional endpoint remains available in this case.
 
 ## Governance and audit
 

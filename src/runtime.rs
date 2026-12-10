@@ -5,54 +5,47 @@ use anyhow::{Context, Result};
 use pingora_core::server::{RunArgs, ShutdownSignal, ShutdownSignalWatch};
 use praxis_core::PingoraServerRuntime;
 use praxis_core::config::Config;
+use praxis_protocol::ListenerPipelines;
 use praxis_protocol::Protocol as _;
 use praxis_protocol::http::PingoraHttp;
 use rhaf_portal_core::lifecycle::Lifecycle;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::Mutex;
-use wanaku_server::app::App;
+use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 
 use rhaf_portal_core::reconnect::Reconnect;
 
-pub fn run(
-    pipeline: &Config,
-    app: App,
-    listener: std::net::TcpListener,
-    catalog: rhaf_api::models::Catalog,
-    lifecycle: Lifecycle,
-) -> Result<()> {
+pub struct Services {
+    pub management: crate::management::ManagementService,
+    pub listener: std::net::TcpListener,
+    pub lifecycle: Lifecycle,
+    pub broker: Arc<CredentialBroker>,
+    pub audit_sink: Arc<dyn CredentialAuditSink>,
+}
+
+pub fn run(pipeline: &Config, pipelines: ListenerPipelines, services: Services) -> Result<()> {
     let (run_args, _signal_runtime) = ShutdownSignals::register()?;
-    let registry = app.registry.clone();
+    let registry = services.lifecycle.registry().clone();
     let mut server = PingoraServerRuntime::new(pipeline);
     let _cert_shutdowns = Box::new(PingoraHttp)
-        .register(&mut server, pipeline, &app.pipelines)
+        .register(&mut server, pipeline, &pipelines)
         .context("cannot register MCP listener")?;
-    register_background_services(&app, &mut server, lifecycle.clone());
-    let management = crate::management::ManagementService::new(
-        app.management,
-        lifecycle,
-        Arc::clone(&app.broker),
-        Some(Arc::clone(&app.audit_sink)),
-        catalog,
-    );
-    let management = crate::listeners::BoundManagement::new(listener, management)?;
+    register_background_services(&services, &mut server);
+    let management =
+        crate::listeners::BoundManagement::new(services.listener, services.management)?;
     server.server_mut().add_service(management);
     server.run_with_args(run_args);
     registry
         .flush_persistence(Duration::from_secs(10))
         .map_err(|_| anyhow::anyhow!("registry shutdown flush failed"))?;
-    drop(app.pipelines);
-    drop(app.audit_sink);
-    drop(app.audit_store);
+    drop(pipelines);
     Ok(())
 }
 
-fn register_background_services(
-    app: &App,
-    server: &mut PingoraServerRuntime,
-    lifecycle: Lifecycle,
-) {
-    let persistence = wanaku_server::management::registry_persistence_service(app.registry.clone());
+fn register_background_services(services: &Services, server: &mut PingoraServerRuntime) {
+    let persistence = wanaku_server::management::registry_persistence_service(
+        services.lifecycle.registry().clone(),
+    );
     let persistence = pingora_core::services::background::GenBackgroundService::new(
         "rhaf-registry-persistence".to_owned(),
         persistence,
@@ -60,9 +53,9 @@ fn register_background_services(
     server.server_mut().add_service(persistence);
     if let Some(interval) = wanaku_types::config::ENV.forward_healthcheck_interval {
         let reconnect = Arc::new(Reconnect {
-            lifecycle,
-            broker: Arc::clone(&app.broker),
-            audit_sink: Arc::clone(&app.audit_sink),
+            lifecycle: services.lifecycle.clone(),
+            broker: Arc::clone(&services.broker),
+            audit_sink: Arc::clone(&services.audit_sink),
             interval,
         });
         let reconnect = pingora_core::services::background::GenBackgroundService::new(

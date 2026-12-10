@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{Certificate, Client, Method};
 use serde_json::{Value, json};
 
-use super::{CORE, ExitPolicy, Harness, Running};
+use super::{ExitPolicy, Harness, Running};
+
+mod progressive;
 
 const HANDLERS: &str = "/api/v1/tool-handlers";
 const BINDING: &str = "/api/v1/tool-handlers/default/facade";
@@ -110,11 +112,11 @@ impl Harness {
         self.install_handler(&handler_definition(&path)).await
     }
 
-    pub async fn verify_credential_bound_handler_dispatch(&self) -> Result<()> {
+    pub async fn verify_credential_bound_progressive_dispatch(&self) -> Result<()> {
         let origin = format!("https://{}", self.fixture);
         let (fixture, client) = Box::pin(self.start_authenticated_fixture(&origin)).await?;
         let core = self.start_enforcing_core(&origin).await?;
-        self.install_dispatch_handler().await?;
+        self.register_secure_progressive_forward(&origin).await?;
         Box::pin(self.exercise_authenticated_target(&client, &format!("{origin}/control/state")))
             .await?;
         core.stop().await?;
@@ -130,18 +132,22 @@ impl Harness {
                 == 401
         );
         let before = fixture_call_count(client, control).await?;
-        Box::pin(self.verify_brokered_target_call()).await?;
+        Box::pin(self.verify_brokered_target_calls()).await?;
         let after = fixture_call_count(client, control).await?;
         ensure!(
-            after == before + 1,
-            "expected one credential-bound backend call"
+            after == before + 2,
+            "expected one backend call through each entry point"
         );
+        self.verify_shared_call_errors(json!({"value":"invalid"}), -32602)
+            .await?;
 
         self.configure_handler_target_policy().await?;
-        Box::pin(self.verify_enforced_target_denial()).await?;
+        self.verify_shared_call_errors(credential_test_arguments(), -32003)
+            .await?;
+        self.verify_progressive_target_denial().await?;
         ensure!(
             fixture_call_count(client, control).await? == after,
-            "denied nested dispatch reached the backend"
+            "a rejected call reached the backend"
         );
         Ok(())
     }
@@ -204,10 +210,6 @@ impl Harness {
         });
         let config = json!({
             "governance":{"default":{"mode":"enforce"}},
-            "forwards":[{
-                "name":"secure-target", "address":format!("{origin}/mcp"),
-                "credentialBindings":{"discovery":"discovery","invocation":"invocation"}
-            }],
             "bindings":bindings
         });
         std::fs::write(self.config(), serde_json::to_vec(&config)?)?;
@@ -219,53 +221,95 @@ impl Harness {
         self.start_mcp_core(command, "handler-enforce.log").await
     }
 
-    async fn verify_brokered_target_call(&self) -> Result<()> {
+    async fn verify_brokered_target_calls(&self) -> Result<()> {
+        let direct = self
+            .http
+            .call(
+                &self.virtual_mcp_url(),
+                "fixture-all/set_state",
+                credential_test_arguments(),
+            )
+            .await?;
         let result = self
             .http
-            .call(&self.mcp_url(), "facade", credential_test_arguments())
+            .call(
+                &self.virtual_mcp_url(),
+                "fixture-progressive/invoke",
+                progressive_invocation(&credential_test_arguments()),
+            )
             .await?;
         ensure!(
-            result["state"]["value"] == 17,
-            "expected the nested target result"
+            result == direct && result["state"]["value"] == 17,
+            "direct and progressive calls returned different target results"
         );
         ensure!(
             !result.to_string().contains(FIXTURE_TOKEN),
             "credential reached the handler result"
         );
+        self.verify_invocation_audits().await
+    }
+
+    async fn verify_invocation_audits(&self) -> Result<()> {
         let events = self.audit_events().await?;
         ensure!(
             events
                 .iter()
-                .any(|event| event["operation"] == "credential/invocation"
+                .filter(|event| event["operation"] == "credential/invocation"
                     && event["target"] == "secure-target"
                     && event["decision"] == "allow"
-                    && event["attributes"]["binding_id"] == "invocation"),
-            "nested dispatch did not record use of the target invocation binding"
+                    && event["attributes"]["binding_id"] == "invocation")
+                .count()
+                == 2,
+            "direct and progressive calls did not record the same invocation binding"
         );
         Ok(())
     }
 
-    async fn verify_enforced_target_denial(&self) -> Result<()> {
+    async fn verify_shared_call_errors(&self, arguments: Value, code: i32) -> Result<()> {
+        let calls = [
+            ("fixture-all/set_state", arguments.clone()),
+            (
+                "fixture-progressive/invoke",
+                progressive_invocation(&arguments),
+            ),
+        ];
+        for (name, arguments) in calls {
+            let error = self
+                .tool_call_error(&self.virtual_mcp_url(), name, arguments)
+                .await?;
+            ensure!(error["code"] == code, "{name}: {error}");
+        }
+        Ok(())
+    }
+
+    async fn tool_call_error(&self, url: &str, name: &str, arguments: Value) -> Result<Value> {
         let reply = self
             .http
             .request(
                 Method::POST,
-                &self.mcp_url(),
+                url,
                 Some(&json!({
                     "jsonrpc":"2.0","id":23,"method":"tools/call",
-                    "params":{"name":"facade","arguments":credential_test_arguments()}
+                    "params":{"name":name,"arguments":arguments}
                 })),
             )
             .await?;
-        ensure!(reply.body["error"]["code"] == -32003, "{}", reply.body);
+        Ok(reply.body["error"].clone())
+    }
+
+    async fn verify_progressive_target_denial(&self) -> Result<()> {
         let events = self.audit_events().await?;
         ensure!(
-            events.iter().any(|event| event["operation"] == "tools/call"
-                && event["target"] == "set_state"
-                && event["filter"] == "wanaku_action_policy"
-                && event["decision"] == "block"
-                && event["attributes"]["deny_rule_ids"] == json!(["nested-target-deny"])),
-            "nested target denial was not audited"
+            events
+                .iter()
+                .filter(|event| event["operation"] == "tools/call"
+                    && event["target"] == "set_state"
+                    && event["filter"] == "wanaku_action_policy"
+                    && event["decision"] == "block"
+                    && event["attributes"]["deny_rule_ids"] == json!(["nested-target-deny"]))
+                .count()
+                == 2,
+            "direct and progressive calls did not audit the same target denial"
         );
         Ok(())
     }
@@ -303,78 +347,6 @@ impl Harness {
             "fixture configuration failed: {}",
             reply.body
         );
-        Ok(())
-    }
-
-    pub async fn verify_generated_bindings_after_replacement(&self) -> Result<()> {
-        let forward = json!({
-            "name":"progressive-fixture","namespaceBase":"fixture","address":self.fixture_url("/mcp")
-        });
-        let collection = "/api/rhaf/v1/forwards";
-        let item = "/api/rhaf/v1/forwards/progressive-fixture";
-        let registration = self
-            .successful_request(Method::POST, collection, Some(&forward))
-            .await?;
-        let bindings = self.generate_progressive_bindings()?;
-        self.successful_request(Method::PUT, HANDLERS, Some(&bindings))
-            .await?;
-        self.successful_request(Method::PUT, item, Some(&forward))
-            .await?;
-        let search = "/api/v1/tool-handlers/fixture-progressive/search";
-        let binding = self.successful_request(Method::GET, search, None).await?;
-        let tool = &binding["data"]["tool"];
-        let owner = registration["data"]["registrationId"]
-            .as_str()
-            .context("missing registration ID")?;
-        ensure!(tool["labels"]["rhaf.lifecycle/generated-binding"] == owner);
-        ensure!(tool["forwardId"].is_null());
-        self.successful_request(
-            Method::POST,
-            "/api/v1/namespaces",
-            Some(&json!({"name":"integration","members":["fixture-all","fixture-progressive"]})),
-        )
-        .await?;
-        self.verify_generated_search().await
-    }
-
-    fn generate_progressive_bindings(&self) -> Result<Value> {
-        let component = self.result_handler("generated")?;
-        let output = Command::new(CORE)
-            .args(["progressive-bindings", "--base", "fixture", "--component"])
-            .arg(component)
-            .output()?;
-        ensure!(
-            output.status.success(),
-            "cannot generate progressive bindings: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(serde_json::from_slice(&output.stdout)?)
-    }
-
-    pub async fn verify_generated_search(&self) -> Result<()> {
-        let url = self.virtual_mcp_url();
-        ensure!(
-            self.http.tools(&url).await?
-                == [
-                    "fixture-progressive/describe",
-                    "fixture-progressive/invoke",
-                    "fixture-progressive/search",
-                    "fixture-all/read_state",
-                    "fixture-all/set_state",
-                ]
-                .map(str::to_owned)
-                .into()
-        );
-        let reply = self
-            .http
-            .rpc(
-                &url,
-                "tools/call",
-                Some(json!({"name":"fixture-progressive/search","arguments":{}})),
-                Some(2),
-            )
-            .await?;
-        ensure!(reply.body["structuredContent"] == json!({"version":"generated"}));
         Ok(())
     }
 
@@ -585,4 +557,8 @@ async fn fixture_call_count(client: &Client, control: &str) -> Result<u64> {
 
 fn credential_test_arguments() -> Value {
     json!({"target":"credential-bound","value":17,"enabled":true})
+}
+
+fn progressive_invocation(arguments: &Value) -> Value {
+    json!({"name":"set_state","arguments":arguments})
 }

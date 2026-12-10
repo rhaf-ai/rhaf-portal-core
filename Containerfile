@@ -7,6 +7,7 @@ RUN dnf install -y gcc gcc-c++ git openssl-devel pkgconf-pkg-config cmake make \
     && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.96.0
 ENV PATH="/root/.cargo/bin:${PATH}"
+RUN rustup target add wasm32-wasip2
 
 FROM rust-base AS builder
 WORKDIR /src
@@ -17,6 +18,7 @@ COPY xtask/Cargo.toml xtask/Cargo.toml
 # The contract crate generates OpenAPI during compilation.
 COPY crates/rhaf-api crates/rhaf-api
 COPY crates/rhaf-progressive crates/rhaf-progressive
+COPY vendor/wanaku-tool-handler vendor/wanaku-tool-handler
 RUN mkdir -p src xtask/src \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf 'fn main() {}\n' > xtask/src/main.rs
@@ -25,6 +27,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p rhaf-portal-core -p rhaf-api
 
+COPY build.rs ./
 COPY src src
 # Ensure Cargo rebuilds the real sources after the cache build.
 RUN touch src/main.rs

@@ -6,7 +6,7 @@
 | Handler | WebAssembly component code that implements a tool through Wanaku's tool-handler interface. | [Build the progressive tool component](progressive-tools.md#build-the-progressive-tool-component) |
 | Binding | A configuration that exposes a handler as a named tool in a concrete namespace. It specifies the component and access grants. | [Register the forward and handlers](progressive-tools.md#register-the-forward-and-handlers) |
 | Conventional namespace | The concrete namespace named `<base>-all` that holds capabilities discovered through a managed forward. | [Register the forward and handlers](progressive-tools.md#register-the-forward-and-handlers) |
-| Progressive namespace | The concrete namespace named `<base>-progressive` reserved for separately configured progressive tools such as `search`, `describe`, and `invoke`. | [Attach the progressive tools](progressive-tools.md#attach-the-progressive-tools) |
+| Progressive namespace | The concrete namespace named `<base>-progressive` that holds the managed progressive tools `search`, `describe`, and `invoke`. | [Attach the progressive tools](progressive-tools.md#attach-the-progressive-tools) |
 | Virtual namespace | A namespace that combines the inventories of its concrete members. Tool names include the source namespace. | [Combine namespaces](configuration.md#combine-namespaces) |
 | Concrete namespace | A namespace that holds capabilities directly and can be a member of a virtual namespace. | [Combine namespaces](configuration.md#combine-namespaces) |
 | Managed registration | A reservation that Core tracks through the RHAF lifecycle and that owns a forward name and both derived namespaces. | [Lifecycle behavior](api-contracts.md#lifecycle-behavior) |

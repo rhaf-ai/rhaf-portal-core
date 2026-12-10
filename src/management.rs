@@ -4,7 +4,6 @@ mod raw_forward;
 #[cfg(test)]
 mod guard_tests;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use http::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
@@ -17,7 +16,6 @@ use rhaf_portal_core::lifecycle::{
     wait_for_persistence,
 };
 use wanaku_feature_tool_handler::config::HandlerDefinition;
-use wanaku_feature_tool_handler::state::TOOL_TYPE;
 use wanaku_infra::credentials::{CredentialAuditSink, CredentialBroker};
 use wanaku_infra::registry::RuntimeRegistry;
 use wanaku_server::management::WanakuManagementService;
@@ -29,7 +27,7 @@ use wanaku_types::registry::{
     ResourceRegistry, ToolEntry, ToolRegistry,
 };
 
-use crate::progressive::{GENERATED_OWNER, GENERATED_TEMPLATE};
+use rhaf_portal_core::progressive::{GENERATED_OWNER, same_binding};
 
 const MAX_BODY_BYTES: usize = 1_048_576;
 const RESERVED_RECORD: &str = "record is reserved by the RHAF lifecycle";
@@ -75,6 +73,7 @@ fn resolve_route(method: &str, path: &str) -> Route {
 }
 
 impl ManagementService {
+    #[cfg(test)]
     pub fn new(
         wanaku: WanakuManagementService,
         lifecycle: Lifecycle,
@@ -82,8 +81,18 @@ impl ManagementService {
         audit_sink: Option<Arc<dyn CredentialAuditSink>>,
         catalog: Catalog,
     ) -> Self {
+        Self::with_shared_wanaku(Arc::new(wanaku), lifecycle, broker, audit_sink, catalog)
+    }
+
+    pub fn with_shared_wanaku(
+        wanaku: Arc<WanakuManagementService>,
+        lifecycle: Lifecycle,
+        broker: Arc<CredentialBroker>,
+        audit_sink: Option<Arc<dyn CredentialAuditSink>>,
+        catalog: Catalog,
+    ) -> Self {
         Self {
-            wanaku: Arc::new(wanaku),
+            wanaku,
             forwards: forwards::ForwardService {
                 lifecycle,
                 broker,
@@ -116,6 +125,9 @@ impl ManagementService {
     }
 
     async fn dispatch_wanaku(&self, ctx: &HttpContext<'_>) -> Response<Vec<u8>> {
+        if ctx.method == wanaku_feature_tool_handler::state::RECONCILE_METHOD {
+            return json_err(StatusCode::NOT_FOUND, "not found");
+        }
         if matches!(ctx.path, "/api/v1/tool-handlers" | "/api/v1/tool-handlers/")
             && ctx.method == "PUT"
         {
@@ -153,6 +165,7 @@ impl ManagementService {
         };
         let wanaku = Arc::clone(&self.wanaku);
         let lifecycle = self.forwards.lifecycle.clone();
+        let body = ctx.body.map(str::to_owned);
         let (path, query, headers) = (
             ctx.path.to_owned(),
             ctx.query.map(str::to_owned),
@@ -161,7 +174,7 @@ impl ManagementService {
         // Wanaku compiles on a blocking task. Hold the lifecycle guard until
         // activation finishes, including when the HTTP client disconnects.
         tokio::spawn(async move {
-            let ctx = HttpContext::new("PUT", &path, query.as_deref(), None, &headers);
+            let ctx = HttpContext::new("PUT", &path, query.as_deref(), body.as_deref(), &headers);
             apply_handler_snapshot(&wanaku, &lifecycle, &ctx, definitions).await
         })
         .await
@@ -193,28 +206,33 @@ async fn handler_namespace_conflict(
     wanaku: &WanakuManagementService,
     namespace: &str,
 ) -> Option<Response<Vec<u8>>> {
-    let headers = http::HeaderMap::new();
-    let query = HttpContext::new("GET", "/api/v1/tool-handlers", None, None, &headers);
-    let response = wanaku.dispatch(&query).await;
-    let definitions = serde_json::from_slice::<rhaf_api::models::Response<Vec<HandlerDefinition>>>(
-        response.body(),
-    );
-    if let (StatusCode::OK, Ok(definitions)) = (response.status(), definitions) {
-        let referenced = definitions
-            .data
-            .iter()
-            .any(|binding| handler_requires_namespace(binding, namespace));
-        return referenced.then(|| {
+    let Some(definitions) = list_handler_snapshot(wanaku).await else {
+        return Some(json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "tool handler definitions unavailable",
+        ));
+    };
+    definitions
+        .iter()
+        .any(|binding| handler_requires_namespace(binding, namespace))
+        .then(|| {
             json_err(
                 StatusCode::CONFLICT,
                 "namespace is required by a tool handler",
             )
-        });
+        })
+}
+
+async fn list_handler_snapshot(wanaku: &WanakuManagementService) -> Option<Vec<HandlerDefinition>> {
+    let headers = http::HeaderMap::new();
+    let query = HttpContext::new("GET", "/api/v1/tool-handlers", None, None, &headers);
+    let response = wanaku.dispatch(&query).await;
+    if !response.status().is_success() {
+        return None;
     }
-    Some(json_err(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "tool handler definitions unavailable",
-    ))
+    serde_json::from_slice::<rhaf_api::models::Response<Vec<HandlerDefinition>>>(response.body())
+        .ok()
+        .map(|response| response.data)
 }
 
 pub(crate) fn handler_requires_namespace(binding: &HandlerDefinition, namespace: &str) -> bool {
@@ -229,19 +247,22 @@ async fn apply_handler_snapshot(
     wanaku: &WanakuManagementService,
     lifecycle: &Lifecycle,
     ctx: &HttpContext<'_>,
-    mut definitions: Vec<HandlerDefinition>,
+    definitions: Vec<HandlerDefinition>,
 ) -> Response<Vec<u8>> {
     let commit = lifecycle.commit_guard().await;
     let reservations = RawReservations {
         registry: lifecycle.registry(),
         pending: &commit,
     };
-    if handler_snapshot_conflicts(&reservations, &mut definitions) {
+    let Some(current) = list_handler_snapshot(wanaku).await else {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "tool handler definitions unavailable",
+        );
+    };
+    if handler_snapshot_conflicts(&reservations, &current, &definitions) {
         return json_err(StatusCode::CONFLICT, RESERVED_RECORD);
     }
-    let Ok(body) = serde_json::to_string(&definitions) else {
-        return json_err(StatusCode::BAD_REQUEST, "cannot encode handler definitions");
-    };
     // Persist the namespace registry before Wanaku commits the handler file.
     if wait_for_persistence(reservations.registry.clone())
         .await
@@ -252,12 +273,7 @@ async fn apply_handler_snapshot(
             "registry persistence unavailable",
         );
     }
-    wanaku
-        .dispatch(&HttpContext {
-            body: Some(&body),
-            ..*ctx
-        })
-        .await
+    wanaku.dispatch(ctx).await
 }
 
 fn uses_lifecycle_guard(ctx: &HttpContext<'_>) -> bool {
@@ -421,13 +437,7 @@ fn namespaced_child(child: &str) -> Option<(&str, &str)> {
 }
 
 fn handler_removal_conflicts(reservations: &RawReservations<'_>, child: &str) -> bool {
-    namespaced_child(child).is_some_and(|(namespace, name)| {
-        reservations.protects_namespace(namespace)
-            && !reservations
-                .registry
-                .get_tool(namespace, name)
-                .is_some_and(|tool| owns_generated_binding(reservations.registry, &tool))
-    })
+    namespaced_child(child).is_some_and(|(namespace, _)| reservations.protects_namespace(namespace))
 }
 
 fn unmanaged_capability(
@@ -463,82 +473,29 @@ fn capability_item_mutation(method: &str, child: &str) -> bool {
 
 fn handler_snapshot_conflicts(
     reservations: &RawReservations<'_>,
-    definitions: &mut [HandlerDefinition],
+    current: &[HandlerDefinition],
+    proposed: &[HandlerDefinition],
 ) -> bool {
-    for binding in definitions.iter_mut() {
-        let namespace = binding_namespace(&binding.tool);
-        if reservations.protects_namespace(namespace) {
-            let Some(registration) = active_generated_registration(reservations, binding) else {
-                return true;
-            };
-            binding
-                .tool
-                .labels
-                .insert(GENERATED_OWNER.to_owned(), registration.id().to_owned());
-        } else if binding
-            .allowed_namespaces
-            .iter()
-            .any(|grant| reservations.protects_namespace(grant))
-        {
-            return true;
-        }
-    }
-    let retained: HashSet<_> = definitions
-        .iter()
-        .map(|binding| (binding_namespace(&binding.tool), binding.tool.name.as_str()))
-        .collect();
-    reservations.registry.list_tools().iter().any(|tool| {
-        let namespace = binding_namespace(tool);
-        tool.type_ == TOOL_TYPE
-            && reservations.protects_namespace(namespace)
-            && (!owns_generated_binding(reservations.registry, tool)
-                || !retained.contains(&(namespace, tool.name.as_str())))
-    })
-}
-
-fn active_generated_registration(
-    reservations: &RawReservations<'_>,
-    binding: &HandlerDefinition,
-) -> Option<Registration> {
-    let namespace = binding_namespace(&binding.tool);
-    let registration = reservations.active_progressive_registration(namespace)?;
-    let expected_grants = if binding.tool.name == "search" {
-        vec![registration.conventional_namespace(), namespace.to_owned()]
-    } else {
-        vec![registration.conventional_namespace()]
+    let managed = |binding: &HandlerDefinition| {
+        binding.tool.labels.contains_key(GENERATED_OWNER)
+            || reservations.protects_namespace(binding_namespace(&binding.tool))
+            || binding
+                .allowed_namespaces
+                .iter()
+                .any(|grant| reservations.protects_namespace(grant))
     };
-    let owner = binding.tool.labels.get(GENERATED_OWNER)?.as_str();
-    (generated_binding_shape(&binding.tool)
-        && (owner == GENERATED_TEMPLATE || owner == registration.id())
-        && binding.allowed_namespaces.len() == expected_grants.len()
-        && expected_grants
+    proposed
+        .iter()
+        .filter(|binding| managed(binding))
+        .any(|binding| !current.iter().any(|saved| same_binding(saved, binding)))
+        || current
             .iter()
-            .all(|grant| binding.allowed_namespaces.contains(grant)))
-    .then_some(registration)
-}
-
-fn owns_generated_binding(registry: &RuntimeRegistry, tool: &ToolEntry) -> bool {
-    generated_binding_shape(tool)
-        && Registration::for_progressive_namespace(registry, binding_namespace(tool)).is_some_and(
-            |registration| {
-                tool.labels.get(GENERATED_OWNER).map(String::as_str) == Some(registration.id())
-            },
-        )
+            .filter(|binding| managed(binding))
+            .any(|binding| !proposed.iter().any(|next| same_binding(next, binding)))
 }
 
 fn binding_namespace(tool: &ToolEntry) -> &str {
     tool.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE)
-}
-
-fn generated_binding_shape(tool: &ToolEntry) -> bool {
-    tool.type_ == TOOL_TYPE
-        && tool.forward_id.is_none()
-        && matches!(tool.name.as_str(), "search" | "describe" | "invoke")
-        && tool
-            .uri
-            .strip_prefix("wasm:")
-            .and_then(|uri| uri.split_once('/'))
-            == Some((binding_namespace(tool), tool.name.as_str()))
 }
 
 fn method_not_allowed(allowed: &'static str) -> Response<Vec<u8>> {

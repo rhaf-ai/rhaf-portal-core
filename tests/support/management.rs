@@ -40,12 +40,7 @@ impl Harness {
         let mut command = self.core_command(&self.config(), &self.data_dir());
         command.arg("--rhaf-config").arg(settings);
         let core = self
-            .start(
-                command,
-                &format!("catalog-{status}.log"),
-                &self.management_url("/api/v1/tools"),
-                super::ExitPolicy::Core,
-            )
+            .start_mcp_core(command, &format!("catalog-{status}.log"))
             .await?;
         self.verify_catalog_response(status, products).await?;
         if status == "invalid" {

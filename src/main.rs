@@ -7,11 +7,14 @@ mod feature_config;
 mod listeners;
 mod management;
 mod persistence;
-mod progressive;
+mod progressive_cli;
+mod publication;
 mod runtime;
 mod startup;
 
 use clap::Parser;
+
+use std::sync::Arc;
 
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
@@ -22,7 +25,7 @@ fn main() -> anyhow::Result<()> {
     let args = startup::Args::parse();
     let rhaf = config::RhafConfig::load(args.rhaf_config.as_deref())?;
     if let Some(command) = args.command.as_ref() {
-        return progressive::print_bindings(command, rhaf.search.max_results);
+        return progressive_cli::print_bindings(command, rhaf.search.max_results);
     }
     let pipeline = args.pipeline()?;
     let _tracing = praxis_core::logging::init_tracing(&pipeline)?;
@@ -36,41 +39,55 @@ fn main() -> anyhow::Result<()> {
         "TLS provider unavailable"
     );
     let catalog = catalog::load(rhaf.catalog.path.as_deref());
-    run(&args, &pipeline, catalog)
+    run(&args, &pipeline, catalog, rhaf.search.max_results)
 }
 
 fn run(
     args: &startup::Args,
     pipeline: &praxis_core::config::Config,
     catalog: rhaf_api::models::Catalog,
+    maximum: std::num::NonZeroU64,
 ) -> anyhow::Result<()> {
-    let bootstrap = startup::load_bootstrap(args.wanaku_config.as_deref())?;
-    let governance = startup::governance(bootstrap.as_ref())?;
     let _data_lock = startup::lock_data_directory(&args.data_dir)?;
-    let management = startup::bind_management(args.management_listen)?;
-    let (resources, persistence, snapshot) = startup::resources(&args.data_dir)?;
-    startup::validate_lifecycle_bootstrap(bootstrap.as_ref(), &snapshot)?;
-    let (app, forwards, handler_seed) = startup::assemble_app(
-        wanaku_server::app::AppSettings {
-            pipeline,
-            wanaku_config: bootstrap.as_ref(),
-            governance,
-            plugins_dir: None,
-        },
-        resources,
-        &snapshot,
-    )?;
-    startup::activate_app(&app, &persistence, handler_seed)?;
-    let lifecycle = rhaf_portal_core::lifecycle::Lifecycle::new(app.registry.clone());
-    startup::recover(&app, &lifecycle, &snapshot, forwards)?;
-    drop(snapshot);
+    let listener = startup::bind_management(args.management_listen)?;
+    let (pipelines, services, persistence) =
+        prepare_runtime(args, pipeline, catalog, maximum, listener)?;
     tracing::info!(mcp = %args.mcp_listen, management = %args.management_listen,
         version = VERSION, "starting RHAF Portal Core");
-    let runtime_result = runtime::run(pipeline, app, management, catalog, lifecycle);
+    let runtime_result = runtime::run(pipeline, pipelines, services);
     let audit_result = persistence.retry_failed_audit(std::time::Duration::from_secs(10));
     runtime_result.and(audit_result)?;
     tracing::info!("RHAF Portal Core stopped");
     Ok(())
+}
+
+fn prepare_runtime(
+    args: &startup::Args,
+    pipeline: &praxis_core::config::Config,
+    catalog: rhaf_api::models::Catalog,
+    maximum: std::num::NonZeroU64,
+    listener: std::net::TcpListener,
+) -> anyhow::Result<(
+    praxis_protocol::ListenerPipelines,
+    runtime::Services,
+    Arc<persistence::BootstrapPersistence>,
+)> {
+    let (app, lifecycle, persistence) = startup::prepare(args, pipeline, maximum)?;
+    let management = crate::management::ManagementService::with_shared_wanaku(
+        app.management,
+        lifecycle.clone(),
+        Arc::clone(&app.broker),
+        Some(Arc::clone(&app.audit_sink)),
+        catalog,
+    );
+    let services = runtime::Services {
+        management,
+        listener,
+        lifecycle,
+        broker: app.broker,
+        audit_sink: app.audit_sink,
+    };
+    Ok((app.pipelines, services, persistence))
 }
 
 #[cfg(test)]

@@ -244,8 +244,7 @@ impl Reconnect {
         same_configuration: bool,
     ) -> Option<(ForwardEntry, bool)> {
         let result = Box::pin(self.discover_on_worker(request)).await?;
-        let _commit = self.lifecycle.commit_guard().await;
-        publish_probe(self.lifecycle.registry(), result, same_configuration)
+        Box::pin(publish_probe(&self.lifecycle, result, same_configuration)).await
     }
 
     async fn discover_on_worker(&self, request: ForwardDiscoveryRequest) -> Option<ProbeResult> {
@@ -264,13 +263,22 @@ impl Reconnect {
     }
 }
 
-fn publish_probe(
-    registry: &RuntimeRegistry,
+async fn publish_probe(
+    lifecycle: &Lifecycle,
     (request, result, transport_failed): ProbeResult,
     same_configuration: bool,
 ) -> Option<(ForwardEntry, bool)> {
+    let commit = lifecycle.commit_guard().await;
+    if commit.deletion_pending(&request.target().name) {
+        return None;
+    }
+    let registry = lifecycle.registry();
     let denied = result.as_ref().is_err_and(|failure| failure.denied);
     validate_refresh(registry, request.target()).ok()?;
+    if let Err(error) = Box::pin(lifecycle.repair_refresh(request.target())).await {
+        tracing::warn!(%error, "cannot repair progressive facade during refresh");
+        return None;
+    }
     let previous_status = request.target().status_message.clone();
     // Wanaku checks the request generation before publishing either outcome.
     let published = registry
@@ -537,6 +545,7 @@ impl BackgroundService for Reconnect {
 
 #[cfg(test)]
 mod tests {
+    mod progressive;
     use anyhow::{Context, Result};
     use wanaku_infra::credentials::CredentialAuditRecord;
     use wanaku_types::credentials::ResolverRegistry;

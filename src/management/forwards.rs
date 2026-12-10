@@ -153,6 +153,9 @@ fn lifecycle_error(error: &LifecycleError) -> Response<Vec<u8>> {
             StatusCode::CONFLICT,
             "forward or namespace ownership conflict",
         ),
+        LifecycleError::Attachment => {
+            json_err(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
+        }
         LifecycleError::Registry(_) => json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "cannot write lifecycle metadata",
