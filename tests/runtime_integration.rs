@@ -28,6 +28,13 @@ async fn reconnect_downgrades_repeated_failures_and_pauses_on_auth() -> Result<(
 }
 
 #[tokio::test]
+async fn reconnect_preserves_tool_enablement_across_restart() -> Result<()> {
+    Harness::management_only()?
+        .verify_reconnect_enablement()
+        .await
+}
+
+#[tokio::test]
 async fn reconnect_downgrades_repeated_credential_brokerage_failures() -> Result<()> {
     Harness::management_only()?
         .verify_brokerage_retry_logs()

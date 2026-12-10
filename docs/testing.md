@@ -40,6 +40,16 @@ cargo openapi --check crates/rhaf-api/openapi.json
 
 Core and its integration harness are written in Rust. Use the standard
 `cargo test --workspace --locked` command for the regular workspace tests.
+These tests include a local MCP fixture that checks tool enablement changes
+before and after background reconnect publishes a recovered catalog. The test
+checks that management retains the disabled tool, MCP omits it and rejects
+direct calls, and the same behavior holds after restart.
+
+The PR build also checks contention inside Wanaku's registry. Run the same
+check locally with `bash tests/upstream/check-wanaku-reconnect-enablement.sh`.
+The script applies test instrumentation to a temporary copy of the pinned
+Wanaku revision. If a dependency update changes either lock boundary, update
+the test patch for the new revision.
 
 For the optional end-to-end checks, install the integration test requirements
 in [Prerequisites](prerequisites.md).

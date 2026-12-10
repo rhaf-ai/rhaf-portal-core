@@ -68,6 +68,8 @@ jobs:
         run: cargo build --workspace --locked --verbose
       - name: Test
         run: cargo test --workspace --locked --verbose
+      - name: Test Wanaku reconnect publication contention
+        run: bash tests/upstream/check-wanaku-reconnect-enablement.sh
       - name: Build progressive WASM component
         run: cargo build --locked --release --target wasm32-wasip2 -p rhaf-progressive
       - name: Check progressive component with the Wanaku host

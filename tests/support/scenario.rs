@@ -18,7 +18,7 @@ impl Harness {
             .await?;
         self.verify_shared_registry().await?;
         let state = self.verify_real_calls().await?;
-        self.set_read_enabled(false).await?;
+        self.set_tool_enabled("read_state", false).await?;
         self.verify_refresh_preserves_enablement().await?;
         self.verify_virtual_catalog().await?;
         Ok(Expected {
@@ -170,17 +170,21 @@ impl Harness {
         self.save_json("fixture-observations.json", &reply.body)
     }
 
-    async fn set_read_enabled(&self, enabled: bool) -> Result<()> {
+    pub(super) async fn set_tool_enabled(&self, name: &str, enabled: bool) -> Result<()> {
         let action = if enabled { "enable" } else { "disable" };
         let reply = self
             .http
             .request(
                 Method::PUT,
-                &self.management_url(&format!("/api/v1/tools/read_state/{action}")),
+                &self.management_url(&format!("/api/v1/tools/{name}/{action}")),
                 None,
             )
             .await?;
-        ensure!(reply.status == 200, "management tool {action} failed");
+        ensure!(
+            reply.status == 200 && reply.body["data"]["enabled"] == enabled,
+            "management {action} failed for {name}: {}",
+            reply.body
+        );
         Ok(())
     }
 
@@ -285,7 +289,7 @@ impl Harness {
     }
 
     async fn verify_recovered_call(&self, expected: &Value) -> Result<()> {
-        self.set_read_enabled(true).await?;
+        self.set_tool_enabled("read_state", true).await?;
         ensure!(
             self.http
                 .tools(&self.mcp_url())

@@ -1,0 +1,179 @@
+diff --git a/infra/src/registry.rs b/infra/src/registry.rs
+index cd5961583..746fa5b9c 100644
+--- a/infra/src/registry.rs
++++ b/infra/src/registry.rs
+@@ -342,6 +342,8 @@ impl RuntimeRegistry {
+             }
+             dashmap::mapref::entry::Entry::Vacant(_) => None,
+         };
++        #[cfg(test)]
++        tests::reach_enablement_stage(tests::EnablementStage::AfterMutation);
+         if changed.is_some() {
+             self.persist();
+         }
+@@ -1472,6 +1474,139 @@ impl BindingRegistry for RuntimeRegistry {
+ mod tests {
+     use super::*;
+
++    #[derive(Clone, Copy, PartialEq, Eq)]
++    pub(super) enum EnablementStage {
++        BeforeLock,
++        AfterSnapshot,
++        AfterMutation,
++    }
++
++    type EnablementHook = (EnablementStage, Box<dyn FnOnce()>);
++
++    std::thread_local! {
++        static ENABLEMENT_HOOK: std::cell::RefCell<Option<EnablementHook>> = const {
++            std::cell::RefCell::new(None)
++        };
++    }
++
++    pub(super) fn reach_enablement_stage(stage: EnablementStage) {
++        let hook = ENABLEMENT_HOOK.with_borrow_mut(|hook| {
++            if hook.as_ref().is_some_and(|(target, _)| *target == stage) {
++                hook.take()
++            } else {
++                None
++            }
++        });
++        if let Some((_, run)) = hook {
++            run();
++        }
++    }
++
++    #[test]
++    fn reconnect_publication_preserves_tool_enablement_under_contention() {
++        for enabled in [false, true] {
++            exercise_enablement_contention(enabled, true);
++            exercise_enablement_contention(enabled, false);
++        }
++    }
++
++    fn exercise_enablement_contention(enabled: bool, publication_first: bool) {
++        let registry = RuntimeRegistry::new();
++        registry.register_forward(sample_forward("remote", None));
++        let mut tool = owned_tool("retained", DEFAULT_NAMESPACE, "remote");
++        tool.enabled = !enabled;
++        registry.register_tool(tool.clone());
++
++        let request = registry
++            .begin_forward_refresh("remote")
++            .expect("refresh request");
++        tool.description = "rediscovered".to_owned();
++        let publisher = registry.clone();
++        let publish = move || {
++            let update = publisher
++                .publish_forward_discovery(
++                    request,
++                    Ok(DiscoveredForward {
++                        server_info: None,
++                        capabilities: ForwardCapabilities {
++                            tools: vec![tool],
++                            resources: vec![],
++                            prompts: vec![],
++                        },
++                    }),
++                )
++                .expect("publish recovered catalog");
++            assert!(update.forward.available);
++        };
++        let writer = registry.clone();
++        let mutate = move || {
++            let changed = writer
++                .mutate_unmanaged_tool(DEFAULT_NAMESPACE, "retained", Some(enabled))
++                .expect("management mutation")
++                .expect("retained tool");
++            assert_eq!(changed.enabled, enabled);
++        };
++
++        if publication_first {
++            contend_enablement(&registry, EnablementStage::AfterSnapshot, publish, mutate);
++        } else {
++            contend_enablement(&registry, EnablementStage::AfterMutation, mutate, publish);
++        }
++        let retained = registry
++            .get_tool(DEFAULT_NAMESPACE, "retained")
++            .expect("published tool");
++        assert_eq!(retained.description, "rediscovered");
++        assert_eq!(retained.enabled, enabled);
++    }
++
++    fn contend_enablement(
++        registry: &RuntimeRegistry,
++        pause_at: EnablementStage,
++        first: impl FnOnce() + Send + 'static,
++        second: impl FnOnce() + Send + 'static,
++    ) {
++        use std::sync::{TryLockError, mpsc};
++        use std::thread::scope;
++
++        let (paused, at_boundary) = mpsc::channel();
++        let (release, resume) = mpsc::channel();
++        scope(|threads| {
++            let first = threads.spawn(move || {
++                ENABLEMENT_HOOK.set(Some((
++                    pause_at,
++                    Box::new(move || {
++                        paused.send(()).expect("notify waiting test");
++                        resume
++                            .recv_timeout(Duration::from_secs(5))
++                            .expect("contender must reach the lock");
++                    }),
++                )));
++                first();
++            });
++
++            at_boundary
++                .recv_timeout(Duration::from_secs(5))
++                .expect("first writer must reach the boundary");
++            let registry = registry.clone();
++            let second = threads.spawn(move || {
++                ENABLEMENT_HOOK.set(Some((
++                    EnablementStage::BeforeLock,
++                    Box::new(move || {
++                        // Verify contention directly before allowing the lock owner to finish.
++                        assert!(matches!(
++                            registry.namespace_lock.try_lock(),
++                            Err(TryLockError::WouldBlock)
++                        ));
++                        release.send(()).expect("resume first writer");
++                    }),
++                )));
++                second();
++            });
++            first.join().expect("first writer completed");
++            second.join().expect("second writer completed");
++        });
++    }
++
+     fn sample_tool() -> ToolEntry {
+         ToolEntry {
+             name: "test-tool".to_owned(),
+diff --git a/infra/src/registry/forward_publication.rs b/infra/src/registry/forward_publication.rs
+index 4082a507f..5bbf5ed17 100644
+--- a/infra/src/registry/forward_publication.rs
++++ b/infra/src/registry/forward_publication.rs
+@@ -414,6 +414,8 @@ impl RuntimeRegistry {
+                 prompt.enabled = enabled;
+             },
+         );
++        #[cfg(test)]
++        super::tests::reach_enablement_stage(super::tests::EnablementStage::AfterSnapshot);
+         target.status_message = skipped_status(namespace, &skipped);
+         target.server_info = discovered.server_info;
+         target.available = true;
+diff --git a/infra/src/registry/virtual_namespaces.rs b/infra/src/registry/virtual_namespaces.rs
+index 5d3ef73ae..6a16e9429 100644
+--- a/infra/src/registry/virtual_namespaces.rs
++++ b/infra/src/registry/virtual_namespaces.rs
+@@ -11,6 +11,8 @@ use super::{ForwardChanges, RuntimeRegistry};
+
+ impl RuntimeRegistry {
+     pub(super) fn lock_namespaces(&self) -> MutexGuard<'_, ForwardChanges> {
++        #[cfg(test)]
++        super::tests::reach_enablement_stage(super::tests::EnablementStage::BeforeLock);
+         self.namespace_lock
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)

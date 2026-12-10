@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -48,6 +49,112 @@ impl Harness {
                 .await
         })
         .await
+    }
+
+    pub async fn verify_reconnect_enablement(&self) -> Result<()> {
+        run_fixture(200, "/mcp", async |address, status, _| {
+            let core = Box::pin(self.start_log_probe(address, "1")).await?;
+            self.verify_forward_available(true).await?;
+            self.set_tool_enabled("second", false).await?;
+            self.verify_probe_tools("first", "second").await?;
+
+            self.mutate_after_reconnect(status).await?;
+            self.mutate_before_reconnect(status).await?;
+            core.stop().await?;
+
+            let restarted = Box::pin(self.start_core("reconnect-restart.log")).await?;
+            self.verify_forward_available(true).await?;
+            self.verify_probe_tools("first", "second").await?;
+            restarted.stop().await
+        })
+        .await
+    }
+
+    async fn mutate_after_reconnect(&self, status: &AtomicU16) -> Result<()> {
+        // Wait for publication so management updates the replacement entries.
+        self.fail_probe_refresh(status).await?;
+        self.recover_probe(status).await?;
+        self.verify_probe_tools("first", "second").await?;
+        self.set_tool_enabled("first", false).await?;
+        self.set_tool_enabled("second", true).await?;
+        self.verify_probe_tools("second", "first").await
+    }
+
+    async fn mutate_before_reconnect(&self, status: &AtomicU16) -> Result<()> {
+        // Keep discovery failing until both management writes complete.
+        self.fail_probe_refresh(status).await?;
+        self.set_tool_enabled("second", false).await?;
+        self.set_tool_enabled("first", true).await?;
+        self.recover_probe(status).await?;
+        self.verify_probe_tools("first", "second").await
+    }
+
+    async fn fail_probe_refresh(&self, status: &AtomicU16) -> Result<()> {
+        status.store(502, Ordering::Relaxed);
+        let reply = self
+            .http
+            .request(
+                Method::POST,
+                &self.management_url(&format!("{FORWARD}/refreshes")),
+                None,
+            )
+            .await?;
+        ensure!(reply.status == 200, "failed discovery did not publish");
+        self.verify_forward_available(false).await
+    }
+
+    async fn recover_probe(&self, status: &AtomicU16) -> Result<()> {
+        status.store(200, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if self.probe_available().await? {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .context("background reconnect did not recover the forward")?
+    }
+
+    async fn verify_probe_tools(&self, enabled: &str, disabled: &str) -> Result<()> {
+        let tool = self
+            .http
+            .request(
+                Method::GET,
+                &self.management_url(&format!("/api/v1/tools/{disabled}")),
+                None,
+            )
+            .await?;
+        assert_eq!(tool.status, 200);
+        assert_eq!(tool.body["data"]["enabled"], false);
+
+        let url = self.mcp_url();
+        assert_eq!(
+            self.http.tools(&url).await?,
+            BTreeSet::from([enabled.to_owned()])
+        );
+        self.verify_probe_call_rejected(&url, disabled).await
+    }
+
+    async fn verify_probe_call_rejected(&self, url: &str, disabled: &str) -> Result<()> {
+        let call = self
+            .http
+            .request(
+                Method::POST,
+                url,
+                Some(&json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": disabled, "arguments": {}},
+                })),
+            )
+            .await?;
+        assert_eq!(call.status, 200);
+        assert_eq!(
+            call.body["error"]["message"],
+            format!("tool not found: {disabled}")
+        );
+        Ok(())
     }
 
     pub async fn verify_brokerage_retry_logs(&self) -> Result<()> {
@@ -165,17 +272,23 @@ impl Harness {
     }
 
     async fn verify_forward_available(&self, available: bool) -> Result<()> {
+        assert_eq!(self.probe_available().await?, available);
+        Ok(())
+    }
+
+    async fn probe_available(&self) -> Result<bool> {
         let reply = self
             .http
             .request(Method::GET, &self.management_url(FORWARD), None)
             .await?;
-        ensure!(
-            reply.status == 200,
-            "forward lookup failed with {}",
-            reply.status
-        );
-        assert_eq!(reply.body["data"]["available"], available);
-        Ok(())
+        match (reply.status, reply.body["data"]["available"].as_bool()) {
+            (200, Some(available)) => Ok(available),
+            _ => anyhow::bail!(
+                "forward availability lookup failed: {} {}",
+                reply.status,
+                reply.body
+            ),
+        }
     }
 }
 
@@ -344,7 +457,10 @@ fn fixture_reply(rpc: &Value, status: u16) -> Result<(&'static str, &'static str
             "serverInfo": {"name": "forward-log-probe", "version": "1"},
             "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
         }),
-        Some("tools/list") => json!({"tools": []}),
+        Some("tools/list") => json!({"tools": [
+            {"name": "first", "inputSchema": {"type": "object"}},
+            {"name": "second", "inputSchema": {"type": "object"}},
+        ]}),
         Some("resources/list") => json!({"resources": []}),
         Some("resources/templates/list") => json!({"resourceTemplates": []}),
         Some("prompts/list") => json!({"prompts": []}),
