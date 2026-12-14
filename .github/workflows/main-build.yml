@@ -26,14 +26,15 @@ env:
 
 jobs:
   build:
+    environment: ${{ !startsWith(github.ref_name, 'ci-') && 'publish' || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     env:
-      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-      QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+      QUAY_USERNAME: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_USERNAME || '' }}
+      QUAY_PASSWORD: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -65,8 +66,8 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.CONTAINER_REGISTRY }}
-          username: ${{ secrets.QUAY_USERNAME }}
-          password: ${{ secrets.QUAY_PASSWORD }}
+          username: ${{ env.QUAY_USERNAME }}
+          password: ${{ env.QUAY_PASSWORD }}
 
       - name: Build and push container image
         if: env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != ''
@@ -76,11 +77,12 @@ jobs:
 
 
   createManifests:
+    environment: ${{ !startsWith(github.ref_name, 'ci-') && 'publish' || '' }}
     needs: build
     runs-on: ubuntu-latest
     env:
-      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-      QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+      QUAY_USERNAME: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_USERNAME || '' }}
+      QUAY_PASSWORD: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

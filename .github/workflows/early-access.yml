@@ -22,6 +22,7 @@ env:
 
 jobs:
   build:
+    environment: publish
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -112,6 +113,7 @@ jobs:
 
 
   create-manifests:
+    environment: publish
     name: Publish multi-architecture container manifests
     needs: build
     runs-on: ubuntu-latest
@@ -146,6 +148,7 @@ jobs:
 
 
   publish:
+    environment: release
     name: Release rolling early-access build with JReleaser
     needs: [build, create-manifests]
     runs-on: ubuntu-latest

@@ -10,8 +10,8 @@ See [Prerequisites](prerequisites.md) for the CI tools.
 - `release`: publish versioned archives and images from a version tag or manual run.
 
 Container publication uses organization variables `CONTAINER_REGISTRY` and
-`CONTAINER_GROUP`, plus secrets `QUAY_USERNAME` and `QUAY_PASSWORD`.
-JReleaser signs release archives with secrets `GPG_PUBLIC_KEY`, `GPG_PRIVATE_KEY`,
+`CONTAINER_GROUP`, plus `publish` environment secrets `QUAY_USERNAME` and `QUAY_PASSWORD`.
+JReleaser signs release archives with `release` environment secrets `GPG_PUBLIC_KEY`, `GPG_PRIVATE_KEY`,
 and `MAVEN_GPG_PASSPHRASE`, following Wanaku's release setup. GitHub releases use
 the workflow's `GITHUB_TOKEN`.
 

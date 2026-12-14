@@ -55,6 +55,7 @@ jobs:
           echo "Resolved release version: ${version}"
 
   build:
+    environment: publish
     name: Build (${{ matrix.platform }})
     needs: setup
     runs-on: ${{ matrix.os }}
@@ -136,6 +137,7 @@ jobs:
 
 
   create-manifests:
+    environment: publish
     name: Publish multi-architecture container manifests
     needs: [setup, build]
     runs-on: ubuntu-latest
@@ -165,6 +167,7 @@ jobs:
 
 
   release:
+    environment: release
     name: Release with JReleaser
     # Publish the release after its images are available.
     needs: [setup, build, create-manifests]
