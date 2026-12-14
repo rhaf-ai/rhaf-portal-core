@@ -21,7 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   CONTAINER_REGISTRY: ${{ vars.CONTAINER_REGISTRY }}
   CONTAINER_GROUP: ${{ vars.CONTAINER_GROUP }}
-  # main pushes latest; any other branch (a release branch such as 0.3.x, or ci-*) pushes its own name.
+  # Release branches use their own names.
   IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || github.ref_name }}
 
 jobs:
@@ -32,9 +32,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    env:
-      QUAY_USERNAME: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_USERNAME || '' }}
-      QUAY_PASSWORD: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -62,7 +59,11 @@ jobs:
           if-no-files-found: error
 
       - name: Login to Container Registry
-        if: env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != ''
+        id: registry-login
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        if: ${{ !startsWith(github.ref_name, 'ci-') && env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.CONTAINER_REGISTRY }}
@@ -70,7 +71,7 @@ jobs:
           password: ${{ env.QUAY_PASSWORD }}
 
       - name: Build and push container image
-        if: env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != ''
+        if: steps.registry-login.outcome == 'success'
         run: |
           cargo build-image --push \
             --tag "${CONTAINER_REGISTRY}/${CONTAINER_GROUP}/rhaf-portal-core:${IMAGE_TAG}"
@@ -80,9 +81,6 @@ jobs:
     environment: ${{ !startsWith(github.ref_name, 'ci-') && 'publish' || '' }}
     needs: build
     runs-on: ubuntu-latest
-    env:
-      QUAY_USERNAME: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_USERNAME || '' }}
-      QUAY_PASSWORD: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -94,14 +92,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Login to Container Registry
-        if: env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != ''
+        id: registry-login
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        if: ${{ !startsWith(github.ref_name, 'ci-') && env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != '' }}
         run: |
           echo "$QUAY_PASSWORD" | podman login \
             --username "$QUAY_USERNAME" --password-stdin \
             "$CONTAINER_REGISTRY"
 
       - name: Create and push multi-arch manifest
-        if: env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != ''
+        if: steps.registry-login.outcome == 'success'
         run: |
           cargo build-image-manifest \
             --tag "${CONTAINER_REGISTRY}/${CONTAINER_GROUP}/rhaf-portal-core:${IMAGE_TAG}"
