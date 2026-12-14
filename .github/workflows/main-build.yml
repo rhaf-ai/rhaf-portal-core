@@ -61,14 +61,13 @@ jobs:
       - name: Login to Container Registry
         id: registry-login
         env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
-        if: ${{ !startsWith(github.ref_name, 'ci-') && env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != '' }}
+          QUAY_CREDENTIALS_CONFIGURED: ${{ secrets.QUAY_USERNAME != '' && secrets.QUAY_PASSWORD != '' }}
+        if: ${{ !startsWith(github.ref_name, 'ci-') && env.QUAY_CREDENTIALS_CONFIGURED == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.CONTAINER_REGISTRY }}
-          username: ${{ env.QUAY_USERNAME }}
-          password: ${{ env.QUAY_PASSWORD }}
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_PASSWORD }}
 
       - name: Build and push container image
         if: steps.registry-login.outcome == 'success'
@@ -94,8 +93,8 @@ jobs:
       - name: Login to Container Registry
         id: registry-login
         env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          QUAY_USERNAME: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_USERNAME || '' }}
+          QUAY_PASSWORD: ${{ !startsWith(github.ref_name, 'ci-') && secrets.QUAY_PASSWORD || '' }}
         if: ${{ !startsWith(github.ref_name, 'ci-') && env.QUAY_USERNAME != '' && env.QUAY_PASSWORD != '' }}
         run: |
           echo "$QUAY_PASSWORD" | podman login \
