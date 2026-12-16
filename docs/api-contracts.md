@@ -9,8 +9,6 @@ See the [glossary](glossary.md) for Core terminology.
 
 The management listener serves the RHAF schema at
 `/api/rhaf/v1/openapi.json`. The upstream schema stays at `/openapi.json`.
-Unknown RHAF paths return a Not Found response. Unsupported methods on reserved
-RHAF paths return a Method Not Allowed response with an `Allow` header.
 Management responses use `Cache-Control: no-store`.
 
 ## Generate the schema
@@ -53,12 +51,31 @@ responses and includes response examples.
 
 | Operation | Method | Path | Success codes and conditions | Error codes and conditions |
 | --- | --- | --- | --- | --- |
-| Create | `POST` | `/api/rhaf/v1/forwards` | `201` — Core persists the registration and both namespace reservations.<br>`202` — Cleanup of a failed registration is pending. The base stays reserved. | `400` — The configuration is invalid or contains reserved labels.<br>`409` — The name or namespace base conflicts with an existing record.<br>`500` — Persistence fails. Completion is unconfirmed.<br>`504` — Persistence times out. Completion is unconfirmed. |
-| Replace | `PUT` | `/api/rhaf/v1/forwards/{name}` | `200` — Core persists the replacement. | `400` — The replacement request is invalid.<br>`404` — Core confirms the registration is absent.<br>`409` — The immutable base differs or the lifecycle state conflicts with replacement.<br>`500` — Persistence fails.<br>`502` — Discovery fails. Core retains the previous registration.<br>`504` — Persistence times out. |
-| List | `GET` | `/api/rhaf/v1/forwards` | `200` — Core returns the registrations. | None |
-| Read | `GET` | `/api/rhaf/v1/forwards/{name}` | `200` — Core returns the registration or a readable deletion completion record. | `404` — Core confirms the registration is absent. |
-| Delete | `DELETE` | `/api/rhaf/v1/forwards/{name}` | `200` — Core completes deletion and persists the result.<br>`202` — Cleanup or persistence acknowledgment is pending. The registration remains readable as `deleting`. | `404` — Core confirms the registration is absent.<br>`409` — There is an ownership or lifecycle conflict.<br>`500` — Persistence fails. Absence is unconfirmed.<br>`504` — Persistence times out. Absence is unconfirmed. |
+| Create | `POST` | `/api/rhaf/v1/forwards` | `201` — Core persists the registration and both namespace reservations.<br>`202` — Cleanup of a failed registration is pending. The base stays reserved. | `400` — The body is unreadable, the configuration is invalid, or it contains reserved labels.<br>`409` — The name or namespace base conflicts with an existing record.<br>`413` — The body is larger than 1 MiB.<br>`500` — Persistence, a lifecycle metadata write, or a tool-handler update fails, or the operation is interrupted. Completion is unconfirmed.<br>`504` — Persistence times out. Completion is unconfirmed. |
+| Replace | `PUT` | `/api/rhaf/v1/forwards/{name}` | `200` — Core persists the replacement. | `400` — The path name, the body, or the replacement request is invalid.<br>`404` — Core confirms the registration is absent.<br>`409` — The immutable base differs or the lifecycle state conflicts with replacement.<br>`413` — The body is larger than 1 MiB.<br>`500` — Persistence, a lifecycle metadata write, or a tool-handler update fails, or the operation is interrupted.<br>`502` — Discovery fails. Core retains the previous registration.<br>`504` — Persistence times out. |
+| List | `GET` | `/api/rhaf/v1/forwards` | `200` — Core returns the registrations. | `409` — Reservation metadata is inconsistent. |
+| Read | `GET` | `/api/rhaf/v1/forwards/{name}` | `200` — Core returns the registration or a readable deletion completion record. | `400` — The path name is not valid UTF-8.<br>`404` — Core confirms the registration is absent.<br>`409` — Reservation metadata is inconsistent. |
+| Delete | `DELETE` | `/api/rhaf/v1/forwards/{name}` | `200` — Core completes deletion and persists the result.<br>`202` — Cleanup or persistence acknowledgment is pending. The registration remains readable as `deleting`. | `400` — The path name is not valid UTF-8.<br>`404` — Core confirms the registration is absent.<br>`409` — There is an ownership or lifecycle conflict.<br>`500` — Persistence, a lifecycle metadata write, or a tool-handler update fails, or the operation is interrupted. Absence is unconfirmed.<br>`504` — Persistence times out. Absence is unconfirmed. |
 | Catalog read | `GET` | `/api/rhaf/v1/catalog` | `200` — Core returns the catalog in the `loaded`, `absent`, or `invalid` state. | None |
+
+Reservation metadata is inconsistent in each of these conditions:
+
+- More than one namespace has a reservation marker for the forward.
+- A namespace has an owner label but no valid registration identity or base.
+- The conventional namespace is missing, is virtual, or has a different owner.
+- The conventional namespace has an unknown lifecycle state.
+- The forward labels do not match the reservation labels.
+- The forward namespace is not the conventional namespace.
+- The forward has lifecycle labels but no namespace has its reservation marker.
+
+Core also returns these responses for RHAF paths:
+
+- `404` — The path is not a known RHAF path.
+- `405` — The method is not supported on a reserved RHAF path. The `Allow` header lists the supported methods.
+
+Core reads the body of each `POST`, `PUT`, or `PATCH` request under `/api/`
+before it resolves the route. A body error returns `400` or `413` before
+the `404` or `405` check.
 
 ## Lifecycle behavior
 
@@ -412,12 +429,36 @@ managed records. Core protects reservation metadata on the raw forward and
 namespace routes. Bootstrap also preserves reserved ownership metadata.
 Core returns a Conflict response for raw writes that affect an RHAF-managed
 namespace, including tool, resource, and prompt mutations. Reads and writes to unmanaged
-namespaces continue to use Wanaku. The tool-handler collection update replaces
-the complete binding set, so it conflicts if the update would change managed
-bindings.
+namespaces continue to use Wanaku. The `/api/v1/tool-handlers` collection update
+replaces the complete set of handler [bindings](glossary.md). It conflicts if the
+update would change managed bindings.
 
 During deletion, use raw DELETE to remove a blocking non-WASM tool, resource,
 or prompt with no forward owner.
+
+### Credential binding routes
+
+Wanaku serves [credential binding](glossary.md) definitions on these raw routes.
+Responses contain non-secret metadata only.
+
+| Method | Path | Status codes |
+| --- | --- | --- |
+| `GET` | `/api/v1/bindings` | `200` |
+| `GET` | `/api/v1/bindings/{id}` | `200`, `404` |
+| `POST` | `/api/v1/bindings` | `201`, `400`, `409`, `413`, `503` |
+| `PUT` | `/api/v1/bindings/{id}` | `200`, `400`, `404`, `409`, `413`, `503` |
+| `DELETE` | `/api/v1/bindings/{id}` | `200`, `404`, `503` |
+
+For each status condition, see the upstream schema source named above.
+Core reads the request body before Wanaku. Core returns the `413` response and
+the `400` response for an unreadable body. The conditions and the 1 MiB limit
+are the same as upstream.
+
+Core passes these routes to Wanaku without a lifecycle check. A raw client can
+change or delete a credential binding that a managed forward references. Core
+does not return a Conflict response in this case. After a deletion, the forward
+reference stays in place. Discovery and invocation that use the reference fail.
+They do not continue without credentials.
 
 ## Implementation requirements
 

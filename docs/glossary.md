@@ -12,5 +12,5 @@
 | Managed registration | A reservation that Core tracks through the RHAF lifecycle and that owns a forward name and both derived namespaces. | [Lifecycle behavior](api-contracts.md#lifecycle-behavior) |
 | `registrationId` | The opaque, read-only identity of a managed registration. It stays stable through replacement and changes after deletion and recreation. | [Registration identity decision](api-contracts.md#registration-identity-decision) |
 
-A [credential binding](api-contracts.md#lifecycle-behavior) is a separate
+A [credential binding](api-contracts.md#credential-binding-routes) is a separate
 configuration that a forward references by identifier for discovery or invocation.

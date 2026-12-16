@@ -22,29 +22,36 @@ fn requests_reject_runtime_state() -> Result<(), serde_json::Error> {
     Ok(())
 }
 
+/// Each RHAF operation with the response statuses that the runtime returns.
+const ROUTE_STATUSES: [(&str, &str, &[&str]); 6] = [
+    (
+        "/api/rhaf/v1/forwards",
+        "post",
+        &["201", "202", "400", "409", "413", "500", "504"],
+    ),
+    ("/api/rhaf/v1/forwards", "get", &["200", "409"]),
+    (
+        "/api/rhaf/v1/forwards/{name}",
+        "get",
+        &["200", "400", "404", "409"],
+    ),
+    (
+        "/api/rhaf/v1/forwards/{name}",
+        "put",
+        &["200", "400", "404", "409", "413", "502", "500", "504"],
+    ),
+    (
+        "/api/rhaf/v1/forwards/{name}",
+        "delete",
+        &["200", "202", "400", "404", "409", "500", "504"],
+    ),
+    ("/api/rhaf/v1/catalog", "get", &["200"]),
+];
+
 #[test]
 fn schema_covers_routes_and_statuses() -> Result<(), serde_json::Error> {
     let document: Value = serde_json::from_slice(rhaf_api::OPENAPI_JSON)?;
-    for (path, method, statuses) in [
-        (
-            "/api/rhaf/v1/forwards",
-            "post",
-            &["201", "202", "400", "409", "500", "504"][..],
-        ),
-        ("/api/rhaf/v1/forwards", "get", &["200"][..]),
-        ("/api/rhaf/v1/forwards/{name}", "get", &["200", "404"][..]),
-        (
-            "/api/rhaf/v1/forwards/{name}",
-            "put",
-            &["200", "400", "404", "409", "502", "500", "504"][..],
-        ),
-        (
-            "/api/rhaf/v1/forwards/{name}",
-            "delete",
-            &["200", "202", "404", "409", "500", "504"][..],
-        ),
-        ("/api/rhaf/v1/catalog", "get", &["200"][..]),
-    ] {
+    for (path, method, statuses) in ROUTE_STATUSES {
         for status in statuses {
             assert!(
                 document["paths"][path][method]["responses"][status].is_object(),

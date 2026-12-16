@@ -18,9 +18,10 @@ use crate::models::{Catalog, ErrorResponse, Forward, Response};
     responses(
         (status = 201, description = "Registration persisted", body = Response<Forward>),
         (status = 202, description = "Failed registration cleanup remains pending; the base stays reserved", body = Response<Forward>),
-        (status = 400, description = "Invalid configuration or reserved labels", body = ErrorResponse),
+        (status = 400, description = "Unreadable body, invalid configuration, or reserved labels", body = ErrorResponse),
         (status = 409, description = "Name or namespace base conflict", body = ErrorResponse),
-        (status = 500, description = "Persistence failed; completion is not confirmed", body = ErrorResponse),
+        (status = 413, description = "Request body larger than 1 MiB", body = ErrorResponse),
+        (status = 500, description = "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted; completion is not confirmed", body = ErrorResponse),
         (status = 504, description = "Persistence timed out; completion is not confirmed", body = ErrorResponse)
     )
 )]
@@ -32,11 +33,12 @@ const fn create_forward() {}
     description = "Explicit replacement. Name and namespaceBase cannot change. Failed discovery preserves the previous configuration and capabilities. Runtime state is not client-controlled.",
     responses(
         (status = 200, description = "Replacement persisted", body = Response<Forward>),
-        (status = 400, description = "Invalid replacement", body = ErrorResponse),
+        (status = 400, description = "Invalid path name, unreadable body, or invalid replacement", body = ErrorResponse),
         (status = 404, description = "Confirmed absent", body = ErrorResponse),
         (status = 409, description = "Immutable base mismatch or lifecycle conflict", body = ErrorResponse),
+        (status = 413, description = "Request body larger than 1 MiB", body = ErrorResponse),
         (status = 502, description = "Discovery failed; previous state retained", body = ErrorResponse),
-        (status = 500, description = "Persistence failed", body = ErrorResponse),
+        (status = 500, description = "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted", body = ErrorResponse),
         (status = 504, description = "Persistence timed out", body = ErrorResponse)
     )
 )]
@@ -44,7 +46,10 @@ const fn replace_forward() {}
 
 #[utoipa::path(get, path = "/api/rhaf/v1/forwards", tag = "Lifecycle",
     description = "List lifecycle registrations, including reserved entries with incomplete cleanup. Keep entries in deleting state while cleanup or its persistence acknowledgement is pending. Never report deleted or absent before durable completion.",
-    responses((status = 200, description = "Registrations", body = Response<Vec<Forward>>))
+    responses(
+        (status = 200, description = "Registrations", body = Response<Vec<Forward>>),
+        (status = 409, description = "Inconsistent reservation metadata", body = ErrorResponse)
+    )
 )]
 const fn list_forwards() {}
 
@@ -53,7 +58,9 @@ const fn list_forwards() {}
     description = "Keep the registration readable as deleting while cleanup or its persistence acknowledgement is pending. Never report deleted or absent before durable completion.",
     responses(
         (status = 200, description = "Registration or readable deletion completion record", body = Response<Forward>),
-        (status = 404, description = "Confirmed absent", body = ErrorResponse)
+        (status = 400, description = "Path name is not valid UTF-8", body = ErrorResponse),
+        (status = 404, description = "Confirmed absent", body = ErrorResponse),
+        (status = 409, description = "Inconsistent reservation metadata", body = ErrorResponse)
     )
 )]
 const fn read_forward() {}
@@ -64,9 +71,10 @@ const fn read_forward() {}
     responses(
         (status = 200, description = "Deletion durably completed", body = Response<Forward>),
         (status = 202, description = "Cleanup or persistence acknowledgement pending; registration remains readable as deleting", body = Response<Forward>),
+        (status = 400, description = "Path name is not valid UTF-8", body = ErrorResponse),
         (status = 404, description = "Confirmed absent", body = ErrorResponse),
         (status = 409, description = "Ownership or lifecycle conflict", body = ErrorResponse),
-        (status = 500, description = "Persistence failed; absence is not confirmed", body = ErrorResponse),
+        (status = 500, description = "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted; absence is not confirmed", body = ErrorResponse),
         (status = 504, description = "Persistence timed out; absence is not confirmed", body = ErrorResponse)
     )
 )]

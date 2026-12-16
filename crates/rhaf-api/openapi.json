@@ -537,6 +537,16 @@
               }
             },
             "description": "Registrations"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Inconsistent reservation metadata"
           }
         },
         "tags": [
@@ -633,7 +643,7 @@
                 }
               }
             },
-            "description": "Invalid configuration or reserved labels"
+            "description": "Unreadable body, invalid configuration, or reserved labels"
           },
           "409": {
             "content": {
@@ -645,6 +655,16 @@
             },
             "description": "Name or namespace base conflict"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body larger than 1 MiB"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -653,7 +673,7 @@
                 }
               }
             },
-            "description": "Persistence failed; completion is not confirmed"
+            "description": "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted; completion is not confirmed"
           },
           "504": {
             "content": {
@@ -746,6 +766,16 @@
             },
             "description": "Cleanup or persistence acknowledgement pending; registration remains readable as deleting"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Path name is not valid UTF-8"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -774,7 +804,7 @@
                 }
               }
             },
-            "description": "Persistence failed; absence is not confirmed"
+            "description": "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted; absence is not confirmed"
           },
           "504": {
             "content": {
@@ -815,6 +845,16 @@
             },
             "description": "Registration or readable deletion completion record"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Path name is not valid UTF-8"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -832,6 +872,16 @@
               }
             },
             "description": "Confirmed absent"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Inconsistent reservation metadata"
           }
         },
         "tags": [
@@ -881,7 +931,7 @@
                 }
               }
             },
-            "description": "Invalid replacement"
+            "description": "Invalid path name, unreadable body, or invalid replacement"
           },
           "404": {
             "content": {
@@ -903,6 +953,16 @@
             },
             "description": "Immutable base mismatch or lifecycle conflict"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body larger than 1 MiB"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -911,7 +971,7 @@
                 }
               }
             },
-            "description": "Persistence failed"
+            "description": "Persistence, lifecycle metadata, or tool-handler update failed, or the operation was interrupted"
           },
           "502": {
             "content": {
