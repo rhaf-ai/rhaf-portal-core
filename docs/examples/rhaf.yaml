@@ -1,0 +1,7 @@
+# RHAF settings for --rhaf-config. Both sections are optional.
+search:                          # Optional. Default uses the search settings below.
+  max_results: 50                # Optional. Default 50. Positive u64; caps progressive search page size.
+                                 # When a caller omits its limit, page size is min(10, max_results).
+catalog:                         # Optional. Default leaves the catalog unconfigured.
+  path: catalog.yaml             # Optional. Default unset. An absolute path or a path relative
+                                 # to this file. Core loads YAML or JSON at startup.

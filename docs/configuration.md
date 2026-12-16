@@ -1,5 +1,11 @@
 # Configuration
 
+The [Wanaku bootstrap example](examples/wanaku.yaml) documents the fields,
+defaults, and requirements for each supported section. The
+[RHAF settings example](examples/rhaf.yaml) loads a sample
+[product catalog](examples/catalog.yaml). The examples start with the
+embedded audit baseline and require no upstream services.
+
 ## Override Wanaku settings
 
 Pass `--wanaku-config PATH` to override the embedded Wanaku settings. Core
@@ -52,11 +58,55 @@ or invalid.
 
 ## Start Core with both configuration files
 
-See [Security](operations.md#security) to configure upstream credentials.
+Run these commands from the Core repository root. Start a single instance of
+Core for each data directory. Both listeners bind to loopback by default.
 
 ```bash
-cargo run --locked -- --rhaf-config /path/to/rhaf.yaml --wanaku-config /path/to/wanaku.yaml --data-dir ./data
+cargo run --locked -- \
+  --wanaku-config docs/examples/wanaku.yaml \
+  --rhaf-config docs/examples/rhaf.yaml \
+  --data-dir ./data/examples
 ```
+
+To start an installed binary, use the same flags:
+
+```bash
+rhaf-portal-core \
+  --wanaku-config docs/examples/wanaku.yaml \
+  --rhaf-config docs/examples/rhaf.yaml \
+  --data-dir ./data/examples \
+  --management-listen 127.0.0.1:8080 \
+  --mcp-listen 127.0.0.1:8081
+```
+
+To start a container, set `CORE_IMAGE` to an image built from this checkout.
+This Podman example serves the two ports on host loopback and keeps state in a
+named volume.
+
+```bash
+podman run --rm \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 \
+  -v "$PWD/docs/examples:/config:ro,Z" \
+  -v rhaf-core-example-data:/var/lib/rhaf-portal:U \
+  "$CORE_IMAGE" \
+  --wanaku-config /config/wanaku.yaml \
+  --rhaf-config /config/rhaf.yaml \
+  --data-dir /var/lib/rhaf-portal \
+  --management-listen 0.0.0.0:8080 \
+  --mcp-listen 0.0.0.0:8081
+```
+
+Check that Core loaded the sample catalog:
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/rhaf/v1/catalog
+```
+
+To enable the authenticated forward example, enable the `namespaces`,
+`forwards`, and `bindings` entries. Set the forward address and binding origin
+to your HTTPS upstream. Export `EXAMPLE_MCP_TOKEN` from your secret source
+before starting Core. For Podman, also add `--env EXAMPLE_MCP_TOKEN` before the
+image argument. See [Security](operations.md#security) for credential behavior.
 
 ## Combine namespaces
 
