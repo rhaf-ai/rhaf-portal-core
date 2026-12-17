@@ -1,0 +1,6 @@
+products:                        # Required in a catalog file. No default. An empty list is valid.
+  - id: documentation            # Required. No default. Unique, nonempty product ID.
+    displayName: Documentation   # Required. No default. Product label shown to users.
+    links:                       # Optional. Default [].
+      - label: User guide        # Required per link. No default. Display label.
+        url: https://example.org/guide # Required per link. No default. Absolute HTTP(S) URL without credentials.

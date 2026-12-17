@@ -1,0 +1,244 @@
+# Wanaku bootstrap for RHAF Portal Core. Pass with --wanaku-config.
+# All top-level sections are optional. "Required" applies inside an enabled entry.
+# Defaults are the effective Core defaults for a fresh data directory.
+# Mapping fields merge with Core defaults. Lists and scalars replace them.
+# Keep example integrations commented until their endpoints and files are available.
+
+governance:                     # Optional. Embedded baseline shown below.
+  default:                      # Optional. Global posture.
+    mode: audit                 # Optional. Default audit. audit, enforce, or disabled.
+    no_match: allow             # Optional. Default allow. allow or deny when no rule matches.
+    on_failure: allow           # Optional. Default allow. allow or deny when evaluation fails.
+    audit_level: basic          # Optional. Default basic. basic skips external evaluator calls;
+                                # full runs them in audit mode.
+    # disabled_reason: Maintenance # Required for disabled mode. Default unset. Nonempty reason.
+  # namespaces:                 # Optional. Default {}. Keys are namespace names.
+  #   example:                  # Each field below is optional and inherits the global value.
+  #     mode: audit
+  #     no_match: allow
+  #     on_failure: allow
+  #     audit_level: basic
+  #     disabled_reason: Maintenance # Required in disabled mode unless inherited.
+
+audit:                          # Optional. Effective defaults shown below.
+  max_records: 10000            # Optional. Default 10000. Maximum retained audit events.
+  ingestion_enabled: false      # Optional. Default false. Enable external audit ingestion.
+  external_max_records: 1000    # Optional. Default 1000. External event limit, capped at max_records - 1.
+  capture_payloads: false       # Optional. Default false. Capture redacted request payloads.
+  payload_max_bytes: 16384      # Optional. Default 16384. Payload capture size cap in bytes.
+  include_default_redaction_rules: true # Optional. Default true. Apply built-in redaction rules.
+  sensitive_fields: []          # Optional. Default []. Additional sensitive field names.
+  sensitive_json_pointers: []   # Optional. Default []. Additional sensitive JSON Pointer paths.
+  credential_markers: []        # Optional. Default []. Additional credential markers for redaction.
+  token_prefixes: []            # Optional. Default []. Additional token prefixes for redaction.
+# WANAKU_AUDIT_INGESTION_ENABLED, WANAKU_AUDIT_MAX_RECORDS,
+# WANAKU_AUDIT_EXTERNAL_MAX_RECORDS, WANAKU_AUDIT_CAPTURE_PAYLOADS, and
+# WANAKU_AUDIT_PAYLOAD_MAX_BYTES override the corresponding YAML fields.
+
+# namespaces:                   # Optional. Default []. Concrete or virtual namespaces.
+#   - name: example             # Required. No default. Namespace identifier. Alias: path.
+#     labels: {}                # Optional. Default {}. String key/value labels.
+#     authRequired: false       # Optional. Default unset. Namespace auth metadata. Alias: auth_required.
+#     audience: example         # Optional. Default unset. Namespace audience metadata.
+#   - name: combined
+#     members: [example]        # Optional. Default unset (concrete). A list makes this virtual.
+#                               # Alias: targets. Members must be concrete. [] makes an empty virtual namespace.
+# Namespace auth metadata requires an authentication filter to enforce it.
+# Core's embedded MCP pipeline does not install one.
+
+# forwards:                     # Optional. Default []. Static bootstrap forwards for standalone use.
+#   - name: example-mcp         # Required. No default. Stable identity and binding forwardId.
+#     address: https://mcp.example.org/mcp # Required. No default. Upstream MCP address.
+#     namespace: example        # Optional. Default unset. Target concrete namespace.
+#     labels: {}                # Optional. Default {}. String key/value metadata.
+#     credentialBindings:       # Optional. Default {}. Bindings by purpose. Alias: credential_bindings.
+#       discovery: example-token # Optional. Default unset. Binding ID for discovery and refresh.
+#       invocation: example-token # Optional. Default unset. Binding ID for invocation.
+#     available: true           # Optional. Parse default true. Runtime discovery updates availability.
+#     statusMessage: null       # Optional. Default unset. Runtime status. Alias: status_message.
+#     static: true              # Optional. Parse default false. Core marks YAML forwards static.
+#     serverInfo:               # Optional. Default unset. Discovery supplies server metadata.
+#       serverName: Example MCP # Required in serverInfo. No default. Alias: server_name.
+#       version: '1.0'          # Required in serverInfo. No default.
+#       description: Example   # Optional. Default unset. Description.
+#       websiteUrl: https://example.org # Optional. Default unset. Server website. Alias: website_url.
+#       capabilities: []        # Optional. Default []. Advertised capabilities.
+#       extensions: []          # Optional. Default []. Advertised extensions.
+#       instructions: null      # Optional. Default unset. Server usage instructions.
+# Under the operator, declare endpoints as RHAFMCPServer resources.
+
+# bindings:                     # Optional. Default []. Outbound credential bindings.
+#   - id: example-token         # Required. No default. Binding identity referenced by a forward.
+#     forwardId: example-mcp    # Required. No default. Owning forward name. Alias: forward_id.
+#     origin: https://mcp.example.org:443 # Required. No default. HTTPS scheme, host, and effective port.
+#     mechanism:                # Required. No default. How the broker injects the credential.
+#       type: bearer            # Required. bearer, named_header, or basic.
+#       # header: X-API-Key     # Required only for named_header. No default. Header name.
+#     secretRefs: ['env:EXAMPLE_MCP_TOKEN'] # Required. No default. Alias: secret_refs.
+#                               # bearer/named_header use one ref. basic uses username then password.
+#     allowedPurposes: [discovery, invocation] # Required. No default. Alias: allowed_purposes.
+#     restrictions:             # Optional. Default {}. Nonempty lists restrict use.
+#       namespaces: []          # Optional. Default []. Allowed namespaces.
+#       governedItems: []       # Optional. Default []. Allowed governed items. Alias: governed_items.
+#       operations: []         # Optional. Default []. Allowed operations.
+#       identities: []         # Optional. Default []. Allowed identities.
+#     cache:                    # Optional. Default {}. Credential cache policy.
+#       maxTtlSeconds: 60       # Optional. Default unset. TTL cap in seconds. Alias: max_ttl_seconds.
+#     revision: 0               # Optional. Parse default 0. Registry-managed; omit when authoring.
+
+# connector_profiles:           # Optional. No custom profiles by default. generic-mcp v1 is built in.
+#   - identity:                 # Required. No default. Immutable profile identifier.
+#       name: example-profile   # Required. No default. Profile name.
+#       version: 1              # Required. No default. Positive profile version.
+#     provider_key: generic-mcp # Required. No default. Provider identifier.
+#     transport: mcp_streamable_http # Required. No default. Connector transport.
+#     drift_mode: deny          # Optional. Default deny. deny or allow discovered schema drift.
+#     address:                  # Optional. Default {}. Endpoint address constraints.
+#       require_tls: false      # Optional. Default false. Require HTTPS.
+#       allow_query: false      # Optional. Default false for authored profiles. Allow query strings.
+#       allowed_origins: []     # Optional. Default []. Allowed normalized origins.
+#     configuration:            # Optional. Default {}. Named non-secret configuration fields.
+#       region:
+#         choices: [east, west] # Required per field. No default. Allowed string values.
+#         default: east         # Optional. Default unset. An allowed value.
+#         required: false       # Optional. Default false. An effective value is required when true.
+#         immutable: false      # Optional. Default false. Disallow changing the effective value.
+#         rediscover: false     # Optional. Default false. A change requires rediscovery.
+#         revalidate_policy: false # Optional. Default false. A change requires policy revalidation.
+#     credentials:              # Optional. Default []. Credential requirements by purpose.
+#       - purpose: discovery    # Required per entry. No default. discovery or invocation.
+#         allowed_mechanisms: [{type: bearer}] # Required. No default. Uses the mechanisms above.
+#
+# connector_instances:          # Optional. Default []. Instances of versioned connector profiles.
+#   - profile: {name: example-profile, version: 1} # Required. No default. Exact profile identity.
+#     name: example-connector   # Required. No default. Instance name.
+#     namespace: example        # Required. No default. Concrete namespace.
+#     address: https://mcp.example.org/mcp # Required. No default. MCP endpoint.
+#     configuration: {region: west} # Optional. Default {}. Instance overrides for profile fields.
+#     credential_bindings: {}   # Optional. Default {}. Discovery/invocation binding IDs.
+
+# llm_connections:              # Optional. Default []. Named LLM connections.
+#   - name: local               # Required. No default. Connection name.
+#     url: http://127.0.0.1:11434/v1 # Required. No default. OpenAI-compatible base URL.
+#     model: example-model      # Required. No default. Model name.
+#     api_key: 'env:LLM_API_KEY' # Optional. Default empty string. API key or env: reference.
+#
+# typesafe_system_one_connections: # Optional. Default []. Named TypeSafe connections.
+#   - name: typesafe             # Required. No default. Connection name.
+#     api_key: 'env:TYPESAFE_API_KEY' # Required. No default. API key or env: reference.
+#     model: jev-latest          # Optional. Default jev-latest. Model name.
+#     url: https://api.typesafe.ai # Optional. Default https://api.typesafe.ai. Base URL.
+#
+# opa_connections:              # Optional. Default []. Named Open Policy Agent connections.
+#   - name: policy               # Required. No default. Connection name.
+#     url: http://127.0.0.1:8181 # Required. No default. OPA base URL.
+#     token: null                # Optional. Default unset. OPA bearer token.
+#     timeout_ms: 2000           # Optional. Default 2000. Request timeout, 1..30000 milliseconds.
+#     ca_cert: null              # Optional. Default unset. PEM CA certificate path for HTTPS.
+
+# evaluator_startup_failure: abort # Optional. Default abort. abort stops startup on invalid
+#                                  # evaluator setup. deny starts with the evaluator runtime in deny state.
+# evaluators:                    # Optional. Default []. First matching evaluator is selected.
+#   - name: example-evaluator    # Required. No default. Evaluator name.
+#     trigger:                   # Required. No default. Selects matching MCP calls.
+#       method: tools/call       # Required. No default. MCP method.
+#       namespace: example      # Optional. Default unset. Unset matches any namespace.
+#     engine: {type: passthrough} # Required. No default. Pass MCP context directly to the processor.
+#     processor:                 # Required. No default. WASM processor for this evaluator.
+#       path: /path/to/evaluator.wasm # Required. No default. Path to the processor.
+# Core also accepts evaluators: {evaluators: [...]}.
+# Replace engine with one of these alternatives:
+#   type: llm                    # Required discriminator.
+#   operation: classify          # Required. No default. classify, filter, or augment.
+#   prompt: Classify this call  # Required. No default. Prompt sent to the model.
+#   connection: local           # Required. No default. Name from llm_connections.
+#   result_schema: null          # Optional. Default unset. JSON schema metadata for the result.
+#
+#   type: typesafe-system-one    # Required discriminator.
+#   connection: typesafe        # Required. No default. Name from typesafe_system_one_connections.
+#   state: context               # Optional. Default context. context or arguments.
+#   noul:                        # Required. No default. Noul evaluation definition.
+#     id: example                # Required. No default. Primitive ID.
+#     instructions: Check policy # Required. No default. Instructions as a JSON-compatible value.
+#     criteria:                  # Optional. Default unset. Outcome criteria.
+#       'true': Allowed          # Required when criteria is set. No default. True outcome criteria.
+#       'false': Denied          # Required when criteria is set. No default. False outcome criteria.
+#
+#   type: opa                    # Required discriminator.
+#   connection: policy           # Required. No default. Name from opa_connections.
+#   decision_path: wanaku/allow  # Required. No default. Slash-separated OPA Data API decision path.
+#
+#   type: patronus               # Schema accepts this variant. The stock Core build lacks the feature.
+#   model: wolf-defender         # Required. No default. wolf-defender or tiger-guard.
+#   model_dir: /path/to/model    # Required. No default. Directory with model.onnx and tokenizer.json.
+#   threshold: 0.5               # Optional. Default 0.5. Score threshold from 0 to 1.
+
+# action_policy:                 # Optional. Default empty policy on a fresh data directory.
+#   rules:                       # Optional. Default []. Action rules.
+#     - id: check-example        # Required. No default. Stable rule ID.
+#       effect: allow             # Required. No default. allow or deny.
+#       description: Example     # Optional. Default unset. Rule description.
+#       selectors:                # Optional. Default {}. Omitted selectors impose no restriction.
+#         namespace: example      # Optional. Default unset. Namespace to match.
+#         operation: tools/call   # Optional. Default unset. Operation to match.
+#         target_type: tool       # Optional. Default unset. tool, resource, prompt, or agent.
+#         target_name: {matcher: exact, value: read_state} # Optional. Default unset. Target name match.
+#         uri: {matcher: prefix, value: 'mcp:'} # Optional. Default unset. Target URI match.
+#         labels: {}              # Optional. Default {}. Required target labels.
+#       predicates:               # Optional. Default []. Comparisons against JSON Pointers.
+#         - {operator: exists, pointer: /mode, value: true}
+#       reason_code: example      # Optional. Default unset. Machine-readable decision reason.
+#       message: Example rule     # Optional. Default unset. Caller-facing decision message.
+#       metadata: {}              # Optional. Default {}. JSON-compatible rule metadata.
+# A matcher requires matcher (exact, glob, or prefix) and value, with no defaults.
+# A predicate requires operator and pointer. exists uses boolean value; equals and
+# not_equals use a JSON-compatible value; one_of and not_one_of use a values list.
+# All predicate fields for the chosen variant are required and have no defaults.
+
+# simulation:                    # Optional. Every value below is optional and shows its default.
+#   max_candidate_bytes: 262144  # Candidate configuration size in bytes.
+#   max_request_bytes: 1048576   # Request body limit in bytes.
+#   max_actions: 1000            # Actions per job.
+#   max_concurrent_jobs: 2       # Concurrent jobs.
+#   max_stored_jobs: 50          # Retained jobs.
+#   max_result_bytes: 4194304    # Result size in bytes.
+#   max_duration_ms: 30000       # Job deadline in milliseconds.
+#   retention_seconds: 3600      # Result retention in seconds.
+#   max_registry_entries: 10000  # Registry entries included in a simulation.
+#   max_evaluators: 32            # Evaluators per job.
+#   max_rules: 1000               # Policy rules per job.
+#   wasm_fuel: 10000000          # WASM fuel budget.
+#   wasm_memory_bytes: 67108864  # WASM memory limit in bytes.
+#   wasm_timeout_ms: 1000        # WASM timeout in milliseconds.
+
+# tool_handlers:                 # Optional. Default []. Additional WASM tools.
+#   - tool:                      # Required. No default. MCP tool and routing definition.
+#       name: example            # Required. No default. Tool name.
+#       description: Example tool # Required. No default. Tool description.
+#       uri: wasm:example/example # Required. No default. Tool URI.
+#       type: wasm               # Required. No default. Handler tool type.
+#       inputSchema: {type: object} # Required. No default. Alias: input_schema.
+#       outputSchema: {type: object} # Optional. Default unset. Alias: output_schema.
+#       annotations: {}          # Optional. Default unset. MCP annotations.
+#       title: Example tool      # Optional. Default unset. Display title.
+#       _meta: {}                # Optional. Default unset. MCP metadata. Alias: meta.
+#       labels: {}               # Optional. Default {}. String labels.
+#       id: null                 # Optional. Default unset. Registry identity metadata.
+#       namespace: example       # Optional in schema. Default unset. Set a concrete owner namespace.
+#       forwardId: null          # Optional. Default unset. Origin forward ID. Alias: forward_id.
+#       enabled: true            # Optional. Default true. Tool availability flag.
+#     path: /path/to/handler.wasm # Required. No default. WASM component path.
+#     allowed_namespaces: []     # Optional. Default []. Concrete namespaces granted MCP host access.
+#     limits:                    # Optional. Defaults below apply to each invocation.
+#       fuel: 10000000           # Optional. Default 10000000. WASM fuel.
+#       memory_bytes: 67108864   # Optional. Default 67108864. WASM memory limit.
+#       timeout_ms: 1000         # Optional. Default 1000. Execution deadline, including host calls.
+#       max_concurrent: 8       # Optional. Default 8. Concurrent executions per handler.
+# The tool metadata object also accepts additional MCP definition fields.
+
+# plugins:                       # Optional. Default []. Configures plugin service targets.
+#   - id: example-plugin         # Required. No default. Plugin identifier.
+#     services:                  # Optional. Default {}. Map of service IDs to targets.
+#       example-service:
+#         target: http://127.0.0.1:9000 # Required. No default. Service base URL.
+# Core passes no plugin assets directory. A service mapping alone supplies no plugin assets.
