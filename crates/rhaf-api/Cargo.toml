@@ -19,7 +19,7 @@ utoipa = "6"
 
 [dev-dependencies]
 tempfile = "3"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.65", default-features = false }
 
 [lints]
 workspace = true
